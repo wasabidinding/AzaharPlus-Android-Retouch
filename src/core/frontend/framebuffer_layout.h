@@ -41,6 +41,8 @@ struct FramebufferLayout {
     bool additional_screen_is_bottom = false;
     Common::Rectangle<u32> additional_screen;
     CardboardSettings cardboard;
+    // Fork: true only for the custom portrait layout; used by the LCD shader grid size
+    bool is_portrait = false;
 
     /**
      * Returns the ratio of pixel size of the top screen, compared to the native size of the 3DS
