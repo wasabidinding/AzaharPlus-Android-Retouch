@@ -1,6 +1,6 @@
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include "video_core/renderer_vulkan/vk_texture_runtime.h"
 
@@ -95,7 +95,7 @@ u32 UnpackDepthStencil(const VideoCore::StagingData& data, vk::Format dest) {
     case vk::Format::eD24UnormS8Uint: {
         for (; stencil_offset < data.size; depth_offset += 4) {
             u8* ptr = mapped.data() + depth_offset;
-            const u32 d24s8 = VideoCore::MakeInt<u32>(ptr);
+            const u32 d24s8 = VideoCore::LoadFromBytes<u32>(ptr);
             const u32 d24 = d24s8 >> 8;
             mapped[stencil_offset] = d24s8 & 0xFF;
             std::memcpy(ptr, &d24, 4);
@@ -106,7 +106,7 @@ u32 UnpackDepthStencil(const VideoCore::StagingData& data, vk::Format dest) {
     case vk::Format::eD32SfloatS8Uint: {
         for (; stencil_offset < data.size; depth_offset += 4) {
             u8* ptr = mapped.data() + depth_offset;
-            const u32 d24s8 = VideoCore::MakeInt<u32>(ptr);
+            const u32 d24s8 = VideoCore::LoadFromBytes<u32>(ptr);
             const float d32 = (d24s8 >> 8) / 16777215.f;
             mapped[stencil_offset] = d24s8 & 0xFF;
             std::memcpy(ptr, &d32, 4);
@@ -147,6 +147,11 @@ void MakeInitBarriers(vk::ImageAspectFlags aspect, u32 num_images,
     }
 }
 
+void MakeInitBarriers(vk::ImageAspectFlags aspect, std::span<const vk::Image> images,
+                      std::span<vk::ImageMemoryBarrier> out_barriers) {
+    MakeInitBarriers(aspect, images.size(), images, out_barriers);
+}
+
 vk::ImageSubresourceRange MakeSubresourceRange(vk::ImageAspectFlags aspect, u32 level = 0,
                                                u32 levels = 1, u32 layer = 0) {
     return vk::ImageSubresourceRange{
@@ -164,9 +169,12 @@ constexpr u64 DOWNLOAD_BUFFER_SIZE = 16_MiB;
 } // Anonymous namespace
 
 void Handle::Create(u32 width, u32 height, u32 levels, TextureType type, vk::Format format,
-                    vk::ImageUsageFlags usage, vk::ImageCreateFlags flags,
-                    vk::ImageAspectFlags aspect, bool need_format_list,
+                    vk::SampleCountFlagBits samples, vk::ImageUsageFlags usage,
+                    vk::ImageCreateFlags flags, vk::ImageAspectFlags aspect, bool need_format_list,
                     std::string_view debug_name) {
+
+    Destroy();
+
     const bool is_cube_map = type == TextureType::CubeMap && instance.IsLayeredRenderingSupported();
     if (!is_cube_map) {
         flags &= ~vk::ImageCreateFlagBits::eCubeCompatible;
@@ -194,7 +202,7 @@ void Handle::Create(u32 width, u32 height, u32 levels, TextureType type, vk::For
         .extent = {width, height, 1},
         .mipLevels = levels,
         .arrayLayers = layers,
-        .samples = vk::SampleCountFlagBits::e1,
+        .samples = samples,
         .usage = usage,
     };
 
@@ -233,7 +241,7 @@ void Handle::Create(u32 width, u32 height, u32 levels, TextureType type, vk::For
     };
     image_views[ViewType::Sample] = instance.GetDevice().createImageView(view_info);
     if (levels == 1) {
-        image_views[ViewType::Mip0] = image_views[ViewType::Mip0];
+        image_views[ViewType::Mip0] = image_views[ViewType::Sample];
     }
 
     if (!debug_name.empty() && instance.HasDebuggingToolAttached()) {
@@ -303,12 +311,19 @@ VideoCore::StagingData TextureRuntime::FindStaging(u32 size, bool upload) {
     };
 }
 
-u32 TextureRuntime::RemoveThreshold() {
-    return num_swapchain_images;
+u64 TextureRuntime::GetResourceTick() {
+    return scheduler.GetMasterSemaphore()->CurrentTick();
+}
+
+u64 TextureRuntime::GetResourceFreeTick() {
+    // Ensure we are getting the latest GpuTick value to reduce garbage-collection latency and
+    // allows the deletion of resources immediately when they are done being used.
+    scheduler.GetMasterSemaphore()->Refresh();
+    return scheduler.GetMasterSemaphore()->KnownGpuTick();
 }
 
 void TextureRuntime::Finish() {
-    scheduler.Finish();
+    scheduler.Flush();
 }
 
 bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
@@ -324,14 +339,13 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
     }
 
     if (src_format == PixelFormat::D24S8 && dst_format == PixelFormat::RGBA8) {
-        blit_helper.ConvertDS24S8ToRGBA8(source, dest, copy);
-    } else {
-        LOG_WARNING(Render_Vulkan, "Unimplemented reinterpretation {} -> {}",
-                    VideoCore::PixelFormatAsString(src_format),
-                    VideoCore::PixelFormatAsString(dst_format));
-        return false;
+        return blit_helper.ConvertDS24S8ToRGBA8(source, dest, copy);
     }
-    return true;
+
+    LOG_WARNING(Render_Vulkan, "Unimplemented reinterpretation {}({}) -> {}({})",
+                VideoCore::PixelFormatAsString(src_format), vk::to_string(source.traits.native),
+                VideoCore::PixelFormatAsString(dst_format), vk::to_string(dest.traits.native));
+    return false;
 }
 
 bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClear& clear) {
@@ -344,14 +358,17 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         .src_image = surface.Image(),
     };
 
-    if (clear.texture_rect == surface.GetScaledRect()) {
+    // MSAA images should always use a render-pass to clear both the MSAA texture and the regular
+    // texture at the same time
+
+    if (clear.texture_rect == surface.GetScaledRect() && (surface.GetSampleCount() == 1)) {
         scheduler.Record([params, clear](vk::CommandBuffer cmdbuf) {
             const vk::ImageSubresourceRange range = {
                 .aspectMask = params.aspect,
                 .baseMipLevel = clear.texture_level,
                 .levelCount = 1,
-                .baseArrayLayer = 0,
-                .layerCount = VK_REMAINING_ARRAY_LAYERS,
+                .baseArrayLayer = clear.texture_layer,
+                .layerCount = 1,
             };
 
             const vk::ImageMemoryBarrier pre_barrier = {
@@ -407,7 +424,8 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
 
     const auto color_format = is_color ? surface.pixel_format : PixelFormat::Invalid;
     const auto depth_format = is_color ? PixelFormat::Invalid : surface.pixel_format;
-    const auto render_pass = renderpass_cache.GetRenderpass(color_format, depth_format, true);
+    const auto render_pass =
+        renderpass_cache.GetRenderpass(color_format, depth_format, true, surface.GetSampleCount());
 
     const RecordParams params = {
         .aspect = surface.Aspect(),
@@ -416,8 +434,11 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
         .src_image = surface.Image(),
     };
 
-    scheduler.Record([params, is_color, clear, render_pass,
-                      framebuffer = surface.Framebuffer()](vk::CommandBuffer cmdbuf) {
+    // Ensure we get the MSAA framebuffer if we are are doing an MSAA texture
+    const vk::Framebuffer framebuffer =
+        surface.Framebuffer((surface.GetSampleCount() > 1) ? Type::MultiSampled : Type::Current);
+
+    scheduler.Record([params, is_color, clear, render_pass, framebuffer](vk::CommandBuffer cmdbuf) {
         const vk::AccessFlags access_flag =
             is_color ? vk::AccessFlagBits::eColorAttachmentRead |
                            vk::AccessFlagBits::eColorAttachmentWrite
@@ -436,7 +457,8 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .image = params.src_image,
-            .subresourceRange = MakeSubresourceRange(params.aspect, clear.texture_level),
+            .subresourceRange =
+                MakeSubresourceRange(params.aspect, clear.texture_level, 1, clear.texture_layer),
         };
 
         const vk::ImageMemoryBarrier post_barrier = {
@@ -462,13 +484,14 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
         };
 
         const auto clear_value = MakeClearValue(clear.value);
+        std::array<vk::ClearValue, 2> clear_values = {clear_value, clear_value};
 
         const vk::RenderPassBeginInfo renderpass_begin_info = {
             .renderPass = render_pass,
             .framebuffer = framebuffer,
             .renderArea = render_area,
-            .clearValueCount = 1,
-            .pClearValues = &clear_value,
+            .clearValueCount = static_cast<u32>(clear_values.size()),
+            .pClearValues = clear_values.data(),
         };
 
         cmdbuf.pipelineBarrier(params.pipeline_flags, pipeline_flags,
@@ -594,9 +617,18 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
 
     renderpass_cache.EndRendering();
 
+    // Must resolve images first
+    // Todo(wunk): Add a "dirty" flag for msaa resolves to avoid redundant image resolves
+    if (source.sample_count > 1) {
+        blit_helper.ResolveTexture(source);
+    }
+    if (dest.sample_count > 1) {
+        blit_helper.ResolveTexture(dest);
+    }
+
     const RecordParams params = {
         .aspect = source.Aspect(),
-        .filter = MakeFilter(source.pixel_format),
+        .filter = vk::Filter::eNearest,
         .pipeline_flags = source.PipelineStageFlags() | dest.PipelineStageFlags(),
         .src_access = source.AccessFlags(),
         .dst_access = dest.AccessFlags(),
@@ -720,30 +752,40 @@ void TextureRuntime::GenerateMipmaps(Surface& surface) {
     }
 }
 
-bool TextureRuntime::NeedsConversion(VideoCore::PixelFormat format) const {
-    const FormatTraits traits = instance.GetTraits(format);
+bool TextureRuntime::NeedsConversion(const Surface& surface) const {
+    const FormatTraits& traits = surface.traits;
     return traits.needs_conversion &&
            // DepthStencil formats are handled elsewhere due to de-interleaving.
            traits.aspect != (vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil);
 }
 
-Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& params)
-    : SurfaceBase{params}, runtime{runtime_}, instance{runtime_.GetInstance()},
+Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& params,
+                 const VideoCore::SurfaceFlagBits& initial_flag_bits)
+    : SurfaceBase{params, initial_flag_bits}, runtime{runtime_}, instance{runtime_.GetInstance()},
       scheduler{runtime_.GetScheduler()}, traits{instance.GetTraits(pixel_format)},
-      handles{Handle(instance), Handle(instance), Handle(instance), Handle(instance)} {
-
+      handles{Handle(instance), Handle(instance), Handle(instance), Handle(instance),
+              Handle(instance)} {
     if (pixel_format == VideoCore::PixelFormat::Invalid || !traits.transfer_support) {
         return;
     }
 
-    const bool is_mutable = pixel_format == VideoCore::PixelFormat::RGBA8;
+    bool is_mutable = traits.native == vk::Format::eR8G8B8A8Unorm;
+
+    if (True(flags & VideoCore::SurfaceFlagBits::ShadowSource) &&
+        traits.native != vk::Format::eR8G8B8A8Unorm) {
+        // If the surface is a shadow source, it needs conversion
+        // to be forced as it always has to be RGBA8
+        traits = instance.GetTraits(VideoCore::PixelFormat::RGBA8);
+        traits.needs_conversion = true;
+        is_mutable = true;
+    }
+
     const vk::Format format = traits.native;
 
     ASSERT_MSG(format != vk::Format::eUndefined && levels >= 1,
                "Image allocation parameters are invalid");
 
-    u32 num_images{};
-    std::array<vk::Image, 2> raw_images;
+    boost::container::static_vector<vk::Image, 3> raw_images;
 
     vk::ImageCreateFlags flags{};
     if (texture_type == VideoCore::TextureType::CubeMap) {
@@ -760,28 +802,45 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
     if (is_color) {
         usage |= vk::ImageUsageFlagBits::eColorAttachment;
     }
+    if (traits.native == vk::Format::eR8G8B8A8Unorm && traits.storage_support) {
+        // Add Storage-usage support when available in case it is found out later that this is a
+        // shadow-source texture that will get used in the utility descriptor-set
+        usage |= vk::ImageUsageFlagBits::eStorage;
+    }
 
     const bool need_format_list = is_mutable && instance.IsImageFormatListSupported();
-    handles[Type::Base].Create(width, height, levels, texture_type, format, usage, flags,
-                               traits.aspect, need_format_list, DebugName(false));
-    raw_images[num_images++] = handles[Type::Base].image;
+    handles[Type::Base].Create(width, height, levels, texture_type, format,
+                               vk::SampleCountFlagBits::e1, usage, flags, traits.aspect,
+                               need_format_list, DebugName(false));
+    raw_images.emplace_back(handles[Type::Base].image);
 
+    // Upscaled image
     if (res_scale != 1) {
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
-                                     format, usage, flags, traits.aspect, need_format_list,
-                                     DebugName(true));
-        raw_images[num_images++] = handles[Type::Scaled].image;
+                                     format, vk::SampleCountFlagBits::e1, usage, flags,
+                                     traits.aspect, need_format_list, DebugName(true));
+        raw_images.emplace_back(handles[Type::Scaled].image);
+    }
+
+    // Upscaled+MSAA image
+    if (sample_count > 1) {
+        handles[Type::MultiSampled].Create(
+            GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
+            vk::SampleCountFlagBits(sample_count), traits.usage, flags, traits.aspect,
+            need_format_list, DebugName(true, false, sample_count));
+        raw_images.emplace_back(handles[Type::MultiSampled].image);
     }
 
     current = res_scale != 1 ? Type::Scaled : Type::Base;
 
     runtime.renderpass_cache.EndRendering();
-    scheduler.Record([raw_images, num_images, aspect = traits.aspect](vk::CommandBuffer cmdbuf) {
-        std::array<vk::ImageMemoryBarrier, 3> barriers;
-        MakeInitBarriers(aspect, num_images, raw_images, barriers);
-        cmdbuf.pipelineBarrier(
-            vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTopOfPipe,
-            vk::DependencyFlagBits::eByRegion, 0, nullptr, 0, nullptr, num_images, barriers.data());
+    scheduler.Record([raw_images, aspect = traits.aspect](vk::CommandBuffer cmdbuf) {
+        std::array<vk::ImageMemoryBarrier, 4> barriers;
+        MakeInitBarriers(aspect, raw_images, barriers);
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
+                               vk::PipelineStageFlagBits::eTopOfPipe,
+                               vk::DependencyFlagBits::eByRegion, 0, nullptr, 0, nullptr,
+                               raw_images.size(), barriers.data());
     });
 }
 
@@ -789,7 +848,8 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
                  const VideoCore::Material* mat)
     : SurfaceBase{surface}, runtime{runtime_}, instance{runtime_.GetInstance()},
       scheduler{runtime_.GetScheduler()}, traits{instance.GetTraits(mat->format)},
-      handles{Handle(instance), Handle(instance), Handle(instance), Handle(instance)} {
+      handles{Handle(instance), Handle(instance), Handle(instance), Handle(instance),
+              Handle(instance)} {
     if (!traits.transfer_support) {
         return;
     }
@@ -797,8 +857,7 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
     const bool has_normal = mat && mat->Map(MapType::Normal);
     const vk::Format format = traits.native;
 
-    u32 num_images{};
-    std::array<vk::Image, 3> raw_images;
+    boost::container::static_vector<vk::Image, 4> raw_images;
 
     vk::ImageCreateFlags flags{};
     if (texture_type == VideoCore::TextureType::CubeMap) {
@@ -806,31 +865,41 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
     }
 
     const std::string debug_name = DebugName(false, true);
-    handles[Type::Base].Create(mat->width, mat->height, levels, texture_type, format, traits.usage,
-                               flags, traits.aspect, false, debug_name);
-    raw_images[num_images++] = handles[Type::Base].image;
+    handles[Type::Base].Create(mat->width, mat->height, levels, texture_type, format,
+                               vk::SampleCountFlagBits::e1, traits.usage, flags, traits.aspect,
+                               false, debug_name);
+    raw_images.emplace_back(handles[Type::Base].image);
 
     if (res_scale != 1) {
         handles[Type::Scaled].Create(mat->width, mat->height, levels, texture_type,
-                                     vk::Format::eR8G8B8A8Unorm, traits.usage, flags, traits.aspect,
-                                     false, debug_name);
-        raw_images[num_images++] = handles[Type::Scaled].image;
+                                     vk::Format::eR8G8B8A8Unorm, vk::SampleCountFlagBits::e1,
+                                     traits.usage, flags, traits.aspect, false, debug_name);
+        raw_images.emplace_back(handles[Type::Scaled].image);
+    }
+    if (sample_count > 1) {
+        handles[Type::MultiSampled].Create(
+            GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
+            vk::SampleCountFlagBits(sample_count), traits.usage, flags, traits.aspect, false,
+            DebugName(res_scale != 1, true, sample_count));
+        raw_images.emplace_back(handles[Type::MultiSampled].image);
     }
     if (has_normal) {
         handles[Type::Custom].Create(mat->width, mat->height, levels, texture_type, format,
-                                     traits.usage, flags, traits.aspect, false, debug_name);
-        raw_images[num_images++] = handles[Type::Custom].image;
+                                     vk::SampleCountFlagBits::e1, traits.usage, flags,
+                                     traits.aspect, false, debug_name);
+        raw_images.emplace_back(handles[Type::Custom].image);
     }
 
     current = res_scale != 1 ? Type::Scaled : Type::Base;
 
     runtime.renderpass_cache.EndRendering();
-    scheduler.Record([raw_images, num_images, aspect = traits.aspect](vk::CommandBuffer cmdbuf) {
-        std::array<vk::ImageMemoryBarrier, 3> barriers;
-        MakeInitBarriers(aspect, num_images, raw_images, barriers);
-        cmdbuf.pipelineBarrier(
-            vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTopOfPipe,
-            vk::DependencyFlagBits::eByRegion, 0, nullptr, 0, nullptr, num_images, barriers.data());
+    scheduler.Record([raw_images, aspect = traits.aspect](vk::CommandBuffer cmdbuf) {
+        std::array<vk::ImageMemoryBarrier, 4> barriers;
+        MakeInitBarriers(aspect, raw_images, barriers);
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
+                               vk::PipelineStageFlagBits::eTopOfPipe,
+                               vk::DependencyFlagBits::eByRegion, 0, nullptr, 0, nullptr,
+                               raw_images.size(), barriers.data());
     });
 
     custom_format = mat->format;
@@ -1085,13 +1154,7 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
         });
 }
 
-void Surface::ScaleUp(u32 new_scale) {
-    if (res_scale == new_scale || new_scale == 1) {
-        return;
-    }
-
-    res_scale = new_scale;
-
+void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
     const bool is_mutable = pixel_format == VideoCore::PixelFormat::RGBA8;
 
     vk::ImageCreateFlags flags{};
@@ -1102,29 +1165,59 @@ void Surface::ScaleUp(u32 new_scale) {
         flags |= vk::ImageCreateFlagBits::eMutableFormat;
     }
 
-    handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
-                                 traits.native, traits.usage, flags, traits.aspect, false,
-                                 DebugName(true));
-    current = Type::Scaled;
+    const bool res_scale_modified = res_scale != new_scale;
+    if (res_scale_modified && new_scale > 1) {
+        res_scale = new_scale;
 
-    runtime.renderpass_cache.EndRendering();
-    scheduler.Record(
-        [raw_images = std::array{Image()}, aspect = traits.aspect](vk::CommandBuffer cmdbuf) {
+        handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
+                                     traits.native, vk::SampleCountFlagBits::e1, traits.usage,
+                                     flags, traits.aspect, false, DebugName(true));
+        current = Type::Scaled;
+
+        handles[Type::Copy].Destroy();
+
+        runtime.renderpass_cache.EndRendering();
+        scheduler.Record(
+            [raw_images = std::array{Image()}, aspect = traits.aspect](vk::CommandBuffer cmdbuf) {
+                std::array<vk::ImageMemoryBarrier, 1> barriers;
+                MakeInitBarriers(aspect, 1, raw_images, barriers);
+                cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
+                                       vk::PipelineStageFlagBits::eTopOfPipe,
+                                       vk::DependencyFlagBits::eByRegion, {}, {}, barriers);
+            });
+
+        for (u32 level = 0; level < levels; level++) {
+            const VideoCore::TextureBlit blit = {
+                .src_level = level,
+                .dst_level = level,
+                .src_rect = GetRect(level),
+                .dst_rect = GetScaledRect(level),
+            };
+            BlitScale(blit, true);
+        }
+    }
+
+    if ((res_scale_modified || sample_count != new_sample_count) && new_sample_count > 1) {
+        sample_count = new_sample_count;
+        handles[Type::MultiSampled].Create(
+            GetScaledWidth(), GetScaledHeight(), levels, texture_type, traits.native,
+            vk::SampleCountFlagBits(sample_count), traits.usage, flags, traits.aspect, false,
+            DebugName(res_scale != 1, false, sample_count));
+
+        // The multi-sampled image is just a transient image that is almost always immediately
+        // resolved into the current image, and should not be representative of the entire surface!
+        //
+        // current = Type::MultiSampled;
+
+        runtime.renderpass_cache.EndRendering();
+        scheduler.Record([raw_images = std::array{Image(Type::MultiSampled)},
+                          aspect = traits.aspect](vk::CommandBuffer cmdbuf) {
             std::array<vk::ImageMemoryBarrier, 1> barriers;
             MakeInitBarriers(aspect, 1, raw_images, barriers);
             cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
                                    vk::PipelineStageFlagBits::eTopOfPipe,
                                    vk::DependencyFlagBits::eByRegion, {}, {}, barriers);
         });
-
-    for (u32 level = 0; level < levels; level++) {
-        const VideoCore::TextureBlit blit = {
-            .src_level = level,
-            .dst_level = level,
-            .src_rect = GetRect(level),
-            .dst_rect = GetScaledRect(level),
-        };
-        BlitScale(blit, true);
     }
 }
 
@@ -1174,7 +1267,7 @@ vk::ImageView Surface::CopyImageView() noexcept {
             flags |= vk::ImageCreateFlagBits::eCubeCompatible;
         }
         copy_handle.Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type, traits.native,
-                           traits.usage, flags, traits.aspect, false);
+                           vk::SampleCountFlagBits::e1, traits.usage, flags, traits.aspect, false);
         copy_layout = vk::ImageLayout::eUndefined;
     }
 
@@ -1278,7 +1371,9 @@ vk::ImageView Surface::ImageView(ViewType view_type, Type type) noexcept {
     auto aspect = traits.aspect;
 
     if (view_type == ViewType::Storage) {
-        ASSERT(pixel_format == PixelFormat::RGBA8);
+        ASSERT_MSG(traits.storage_support,
+                   "Creating a storage-view for format({}) which doesn't have storage-support!",
+                   vk::to_string(traits.native));
         is_storage = true;
     }
     if (view_type == ViewType::Depth || view_type == ViewType::Stencil) {
@@ -1306,7 +1401,8 @@ vk::ImageView Surface::ImageView(ViewType view_type, Type type) noexcept {
 }
 
 vk::Framebuffer Surface::Framebuffer(Type type) noexcept {
-    auto& handle = handles[type == Type::Current ? current : type];
+    type = (type == Type::Current) ? current : type;
+    auto& handle = handles[type];
     if (handle.framebuffer) {
         return handle.framebuffer;
     }
@@ -1316,11 +1412,20 @@ vk::Framebuffer Surface::Framebuffer(Type type) noexcept {
     const auto color_format = is_depth ? PixelFormat::Invalid : pixel_format;
     const auto depth_format = is_depth ? pixel_format : PixelFormat::Invalid;
 
-    const auto image_view = ImageView(ViewType::Mip0, type);
+    boost::container::small_vector<vk::ImageView, 2> image_views;
+    if (sample_count > 1) {
+        // Main surface + MSAA surface
+        image_views.emplace_back(ImageView(ViewType::Mip0, current));
+        image_views.emplace_back(ImageView(ViewType::Mip0, Type::MultiSampled));
+    } else {
+        image_views.emplace_back(ImageView(ViewType::Mip0, type));
+    }
+
     const vk::FramebufferCreateInfo framebuffer_info = {
-        .renderPass = runtime.renderpass_cache.GetRenderpass(color_format, depth_format, false),
-        .attachmentCount = 1u,
-        .pAttachments = &image_view,
+        .renderPass =
+            runtime.renderpass_cache.GetRenderpass(color_format, depth_format, false, sample_count),
+        .attachmentCount = static_cast<u32>(image_views.size()),
+        .pAttachments = image_views.data(),
         .width = handle.width,
         .height = handle.height,
         .layers = handle.layers,
@@ -1339,9 +1444,8 @@ void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
     const auto src_type = up_scale ? Type::Base : Type::Scaled;
     const auto dst_type = up_scale ? Type::Scaled : Type::Base;
 
-    scheduler.Record([src_image = Image(src_type), aspect = Aspect(),
-                      filter = MakeFilter(pixel_format), dst_image = Image(dst_type),
-                      blit](vk::CommandBuffer render_cmdbuf) {
+    scheduler.Record([src_image = Image(src_type), aspect = Aspect(), filter = vk::Filter::eNearest,
+                      dst_image = Image(dst_type), blit](vk::CommandBuffer render_cmdbuf) {
         const std::array source_offsets = {
             vk::Offset3D{static_cast<s32>(blit.src_rect.left),
                          static_cast<s32>(blit.src_rect.bottom), 0},
@@ -1437,7 +1541,8 @@ void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
 Framebuffer::Framebuffer(TextureRuntime& runtime, const VideoCore::FramebufferParams& params,
                          Surface* color, Surface* depth)
     : VideoCore::FramebufferParams{params}, instance{runtime.GetInstance()},
-      res_scale{color ? color->res_scale : (depth ? depth->res_scale : 1u)} {
+      res_scale{color ? color->res_scale : (depth ? depth->res_scale : 1u)},
+      sample_count{color ? color->sample_count : (depth ? depth->sample_count : u8(1u))} {
     auto& renderpass_cache = runtime.GetRenderpassCache();
     if (shadow_rendering && !color) {
         return;
@@ -1446,7 +1551,7 @@ Framebuffer::Framebuffer(TextureRuntime& runtime, const VideoCore::FramebufferPa
     width = height = std::numeric_limits<u32>::max();
 
     u32 num_attachments{};
-    std::array<vk::ImageView, 2> attachments;
+    std::array<vk::ImageView, 4> attachments;
 
     const auto prepare = [&](u32 index, Surface* surface) {
         const auto extent = surface->RealExtent();
@@ -1462,8 +1567,8 @@ Framebuffer::Framebuffer(TextureRuntime& runtime, const VideoCore::FramebufferPa
         const auto extent = color->RealExtent();
         width = extent.width;
         height = extent.height;
-        render_pass =
-            renderpass_cache.GetRenderpass(PixelFormat::Invalid, PixelFormat::Invalid, false);
+        render_pass = renderpass_cache.GetRenderpass(PixelFormat::Invalid, PixelFormat::Invalid,
+                                                     false, sample_count);
         images[0] = color->Image();
         image_views[0] = color->StorageView();
         aspects[0] = vk::ImageAspectFlagBits::eColor;
@@ -1476,7 +1581,23 @@ Framebuffer::Framebuffer(TextureRuntime& runtime, const VideoCore::FramebufferPa
             prepare(1, depth);
             attachments[num_attachments++] = image_views[1];
         }
-        render_pass = renderpass_cache.GetRenderpass(formats[0], formats[1], false);
+
+        // MSAA attachments
+        if (sample_count > 1) {
+            if (color) {
+                images[2] = color->Image(Type::MultiSampled);
+                image_views[2] = color->ImageView(ViewType::Mip0, Type::MultiSampled);
+                aspects[2] = color->Aspect();
+                attachments[num_attachments++] = image_views[2];
+            }
+            if (depth) {
+                images[3] = depth->Image(Type::MultiSampled);
+                image_views[3] = depth->ImageView(ViewType::Mip0, Type::MultiSampled);
+                aspects[3] = depth->Aspect();
+                attachments[num_attachments++] = image_views[3];
+            }
+        }
+        render_pass = renderpass_cache.GetRenderpass(formats[0], formats[1], false, sample_count);
     }
 
     const vk::FramebufferCreateInfo framebuffer_info = {
@@ -1519,6 +1640,14 @@ Sampler::Sampler(TextureRuntime& runtime, const VideoCore::SamplerParams& params
     const float lod_min = static_cast<float>(params.lod_min);
     const float lod_max = static_cast<float>(params.lod_max);
 
+    // Do not apply anisotropic filtering if nearest filtering is used at all, as drivers
+    // are only recommended (not enforced) to follow the mag/min filter in such cases.
+    // Adreno drivers are an example of this, as they force linear filtering when using
+    // anisotropic filtering.
+    const bool use_anisotropy = instance.IsAnisotropicFilteringSupported() &&
+                                mag_filter == vk::Filter::eLinear &&
+                                min_filter == vk::Filter::eLinear;
+
     const vk::SamplerCreateInfo sampler_info = {
         .pNext = use_border_color ? &border_color_info : nullptr,
         .magFilter = mag_filter,
@@ -1527,8 +1656,8 @@ Sampler::Sampler(TextureRuntime& runtime, const VideoCore::SamplerParams& params
         .addressModeU = wrap_u,
         .addressModeV = wrap_v,
         .mipLodBias = 0,
-        .anisotropyEnable = instance.IsAnisotropicFilteringSupported(),
-        .maxAnisotropy = properties.limits.maxSamplerAnisotropy,
+        .anisotropyEnable = use_anisotropy,
+        .maxAnisotropy = use_anisotropy ? properties.limits.maxSamplerAnisotropy : 1.0f,
         .compareEnable = false,
         .compareOp = vk::CompareOp::eAlways,
         .minLod = lod_min,

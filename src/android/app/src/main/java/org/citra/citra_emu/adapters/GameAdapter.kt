@@ -1,24 +1,23 @@
-//FILE MODIFIED BY AzaharPlus APRIL 2025
-
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 package org.citra.citra_emu.adapters
 
 import android.content.SharedPreferences
 import android.os.SystemClock
 import android.text.TextUtils
-import android.widget.ImageView
-import androidx.activity.result.ActivityResultLauncher
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.Toast
+import androidx.activity.result.ActivityResultLauncher
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.ViewModelProvider
+import androidx.navigation.findNavController
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.AsyncDifferConfig
 import androidx.recyclerview.widget.DiffUtil
@@ -26,32 +25,34 @@ import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
-import androidx.navigation.findNavController
-import org.citra.citra_emu.HomeNavigationDirections
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.citra.citra_emu.CitraApplication
+import org.citra.citra_emu.HomeNavigationDirections
 import org.citra.citra_emu.NativeLibrary
 import org.citra.citra_emu.R
 import org.citra.citra_emu.adapters.GameAdapter.GameViewHolder
 import org.citra.citra_emu.databinding.CardGameBinding
+import org.citra.citra_emu.fragments.AboutGameBottomSheet
 import org.citra.citra_emu.model.Game
 import org.citra.citra_emu.utils.BuildUtil
 import org.citra.citra_emu.utils.FileUtil
 import org.citra.citra_emu.utils.GameIconUtils
 import org.citra.citra_emu.utils.Log
-import org.citra.citra_emu.viewmodel.GamesViewModel
 import org.citra.citra_emu.utils.ShortcutHelper
+import org.citra.citra_emu.viewmodel.GamesViewModel
 
 class GameAdapter(
     private val activity: AppCompatActivity,
     private val inflater: LayoutInflater,
     private val openImageLauncher: ActivityResultLauncher<String>?,
-    private val onRequestCompressOrDecompress: ((inputPath: String, suggestedName: String, shouldCompress: Boolean) -> Unit)? = null
-) :
-    ListAdapter<Game, GameViewHolder>(AsyncDifferConfig.Builder(DiffCallback()).build()),
-    View.OnClickListener, View.OnLongClickListener {
+    private val onRequestCompressOrDecompress: (
+        (inputPath: String, suggestedName: String, shouldCompress: Boolean) -> Unit
+    )? = null
+) : ListAdapter<Game, GameViewHolder>(AsyncDifferConfig.Builder(DiffCallback()).build()),
+    View.OnClickListener,
+    View.OnLongClickListener {
     private var lastClickTime = 0L
 
     private val preferences: SharedPreferences
@@ -126,11 +127,10 @@ class GameAdapter(
                 .setPositiveButton(android.R.string.ok, null)
                 .show()
         } else {
-            // 使用新的 BottomSheetDialogFragment 以支持选择自定义图标
-            org.citra.citra_emu.fragments.AboutGameBottomSheet
-                .newInstance(holder.game)
-                .show((activity as androidx.fragment.app.FragmentActivity).supportFragmentManager,
-                    org.citra.citra_emu.fragments.AboutGameBottomSheet.TAG)
+            // AboutGameBottomSheet (DialogFragment) survives configuration changes and
+            // supports picking a custom shortcut icon
+            AboutGameBottomSheet.newInstance(holder.game)
+                .show(activity.supportFragmentManager, AboutGameBottomSheet.TAG)
         }
         return true
     }
@@ -182,38 +182,35 @@ class GameAdapter(
             binding.imageGameScreen.scaleType = ImageView.ScaleType.CENTER_CROP
             GameIconUtils.loadGameIcon(activity, game, binding.imageGameScreen)
 
-            binding.textGameTitle.visibility = if (game.title.isEmpty()) {
-                View.GONE
-            } else {
-                View.VISIBLE
-            }
             binding.textCompany.visibility = if (game.company.isEmpty()) {
                 View.GONE
             } else {
                 View.VISIBLE
             }
-
-            binding.textGameTitle.text = game.title
-            binding.textCompany.text = game.company
-            binding.textGameRegion.text = game.regions
-            binding.imageCartridge.visibility = if (preferences.getString("insertedCartridge", "") != game.path) {
+            binding.textGameRegion.visibility = if (game.regions.isEmpty()) {
                 View.GONE
             } else {
                 View.VISIBLE
             }
 
-            val backgroundColorId =
-                if (
-                    isValidGame(game.filename.substring(game.filename.lastIndexOf(".") + 1).lowercase())
-                ) {
-                    R.attr.colorSurface
+            binding.textGameTitle.text = if (game.fileType == "unknown") {
+                CitraApplication.appContext.getString(R.string.invalid_rom)
+            } else {
+                game.title
+            }
+            binding.textCompany.text = game.company
+            binding.textGameRegion.text = translateRegions(game.regions)
+            binding.imageCartridge.visibility =
+                if (preferences.getString("insertedCartridge", "") != game.path) {
+                    View.GONE
                 } else {
-                    R.attr.colorErrorContainer
+                    View.VISIBLE
                 }
+
             binding.cardContents.setBackgroundColor(
                 MaterialColors.getColor(
                     binding.cardContents,
-                    backgroundColorId
+                    R.attr.colorSurface
                 )
             )
 
@@ -233,35 +230,6 @@ class GameAdapter(
         }
     }
 
-    private data class GameDirectories(
-        val gameDir: String,
-        val saveDir: String,
-        val modsDir: String,
-        val texturesDir: String,
-        val appDir: String,
-        val dlcDir: String,
-        val updatesDir: String,
-        val extraDir: String
-    )
-    private fun getGameDirectories(game: Game): GameDirectories {
-        val basePath = "sdmc/Nintendo 3DS/00000000000000000000000000000000/00000000000000000000000000000000"
-        return GameDirectories(
-            gameDir = game.path.substringBeforeLast("/"),
-            saveDir = basePath + "/title/${String.format("%016x", game.titleId).lowercase().substring(0, 8)}/${String.format("%016x", game.titleId).lowercase().substring(8)}/data/00000001",
-            modsDir = "load/mods/${String.format("%016X", game.titleId)}",
-            texturesDir = "load/textures/${String.format("%016X", game.titleId)}",
-            appDir = game.path.substringBeforeLast("/").split("/").filter { it.isNotEmpty() }.joinToString("/"),
-            dlcDir = basePath + "/title/0004008c/${String.format("%016x", game.titleId).lowercase().substring(8)}/content",
-            updatesDir = basePath + "/title/0004000e/${String.format("%016x", game.titleId).lowercase().substring(8)}/content",
-            extraDir = basePath + "/extdata/00000000/${String.format("%016X", game.titleId).substring(8, 14).padStart(8, '0')}"
-        )
-    }
-
-    private fun isValidGame(extension: String): Boolean {
-        return Game.badExtensions.stream()
-            .noneMatch { extension == it.lowercase() }
-    }
-
     private class DiffCallback : DiffUtil.ItemCallback<Game>() {
         override fun areItemsTheSame(oldItem: Game, newItem: Game): Boolean {
             // The title is taken into account to support 3DSX, which all have the titleID 0.
@@ -269,8 +237,53 @@ class GameAdapter(
             return oldItem.titleId == newItem.titleId && oldItem.title == newItem.title
         }
 
-        override fun areContentsTheSame(oldItem: Game, newItem: Game): Boolean {
-            return oldItem == newItem
+        override fun areContentsTheSame(oldItem: Game, newItem: Game): Boolean = oldItem == newItem
+    }
+
+    companion object {
+        fun translateRegions(regionsString: String): String {
+            val regions = regionsString.split("|")
+
+            var final = ""
+
+            regions.forEach {
+                var res: Int = -1
+
+                when (it) {
+                    "Japan" -> res = R.string.japan
+
+                    "North America" -> res = R.string.north_america
+
+                    "Europe" -> res = R.string.europe
+
+                    "Australia" -> res = R.string.australia
+
+                    "China" -> res = R.string.china
+
+                    "Korea" -> res = R.string.korea
+
+                    "Taiwan" -> res = R.string.taiwan
+
+                    "Region free" -> res = R.string.region_free
+
+                    "Invalid region" -> res = R.string.invalid_region
+
+                    "" -> res = R.string.invalid_region
+
+                    else -> {
+                        Log.error("[GameAdapter] Unrecognized region string \"$it\"")
+                        res = R.string.region_get_error
+                    }
+                }
+
+                final += CitraApplication.appContext.getString(res) + "|"
+            }
+
+            final = final
+                .dropLast(1) // Remove trailing seperator
+                .replace("|", ", ")
+
+            return final
         }
     }
 }

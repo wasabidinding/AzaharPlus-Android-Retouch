@@ -1,6 +1,6 @@
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2014-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include "common/logging/log.h"
 #include "common/microprofile.h"
@@ -23,16 +23,7 @@
 #include "video_core/host_shaders/lcd_present_frag.h"
 #include "video_core/host_shaders/lcd_present_vert.h"
 
-// Global variable to store the current per-game LCD setting
-// 0 = system default, 1 = LCD on, 2 = LCD off
-static int current_per_game_lcd_setting = 0;
-
 namespace OpenGL {
-
-// Function to update the per-game LCD setting (called from JNI)
-void UpdatePerGameLcdSetting(int setting) {
-    current_per_game_lcd_setting = setting;
-}
 
 MICROPROFILE_DEFINE(OpenGL_RenderFrame, "OpenGL", "Render Frame", MP_RGB(128, 128, 64));
 MICROPROFILE_DEFINE(OpenGL_WaitPresent, "OpenGL", "Wait For Present", MP_RGB(128, 128, 128));
@@ -97,7 +88,11 @@ RendererOpenGL::RendererOpenGL(Core::System& system, Pica::PicaCore& pica_,
     InitOpenGLObjects();
 }
 
-RendererOpenGL::~RendererOpenGL() = default;
+RendererOpenGL::~RendererOpenGL() {
+    if (previous_game_frame_fence) {
+        glDeleteSync(previous_game_frame_fence);
+    }
+}
 
 void RendererOpenGL::SwapBuffers() {
     system.perf_stats->StartSwap();
@@ -113,26 +108,42 @@ void RendererOpenGL::SwapBuffers() {
     DrawScreens(render_window.GetFramebufferLayout(), false);
     render_window.SwapBuffers();
 #else
-    const auto& main_layout = render_window.GetFramebufferLayout();
-    RenderToMailbox(main_layout, render_window.mailbox, false);
+
+    const bool present_to_screen = !Settings::values.use_skip_duplicate_frames.GetValue() ||
+                                   Core::PerfStats::game_frames_updated;
+
+    if (present_to_screen) {
+        const auto& main_layout = render_window.GetFramebufferLayout();
+        RenderToMailbox(main_layout, render_window.mailbox, false);
+    }
 
 #ifdef ANDROID
     // On Android, if secondary_window is defined at all,
     // it means we have a second display
     if (secondary_window) {
-        const auto& secondary_layout = secondary_window->GetFramebufferLayout();
-        RenderToMailbox(secondary_layout, secondary_window->mailbox, false);
+        if (present_to_screen) {
+            const auto& secondary_layout = secondary_window->GetFramebufferLayout();
+            RenderToMailbox(secondary_layout, secondary_window->mailbox, false);
+        }
         secondary_window->PollEvents();
     }
 #else
     if (Settings::values.layout_option.GetValue() == Settings::LayoutOption::SeparateWindows) {
         ASSERT(secondary_window);
-        const auto& secondary_layout = secondary_window->GetFramebufferLayout();
-        RenderToMailbox(secondary_layout, secondary_window->mailbox, false);
+        if (present_to_screen) {
+            const auto& secondary_layout = secondary_window->GetFramebufferLayout();
+            RenderToMailbox(secondary_layout, secondary_window->mailbox, false);
+        }
         secondary_window->PollEvents();
     }
 #endif
 
+    if (present_to_screen) {
+        Core::PerfStats::game_frames_updated = false;
+    }
+
+    // The video dumper must receive exactly one frame per swap regardless of the "Skip Presenting
+    // Duplicate Frames" setting.
     if (frame_dumper.IsDumping()) {
         try {
             RenderToMailbox(frame_dumper.GetLayout(), frame_dumper.mailbox, true);
@@ -146,6 +157,16 @@ void RendererOpenGL::SwapBuffers() {
     EndFrame();
     prev_state.Apply();
     rasterizer.TickFrame();
+}
+
+void RendererOpenGL::LimitFramesAheadOfGpu() {
+    const GLsync game_frame_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    glFlush();
+    if (previous_game_frame_fence) {
+        glClientWaitSync(previous_game_frame_fence, 0, GL_TIMEOUT_IGNORED);
+        glDeleteSync(previous_game_frame_fence);
+    }
+    previous_game_frame_fence = game_frame_fence;
 }
 
 void RendererOpenGL::RenderScreenshot() {
@@ -207,7 +228,6 @@ void RendererOpenGL::PrepareRendertarget() {
 void RendererOpenGL::RenderToMailbox(const Layout::FramebufferLayout& layout,
                                      std::unique_ptr<Frontend::TextureMailbox>& mailbox,
                                      bool flipped) {
-
     Frontend::Frame* frame;
     {
         MICROPROFILE_SCOPE(OpenGL_WaitPresent);
@@ -413,18 +433,8 @@ void RendererOpenGL::ReloadShader(Settings::StereoRenderOption render_3d) {
         vertex_shader_source = HostShaders::OPENGL_PRESENT_VERT;
         shader_data += HostShaders::OPENGL_PRESENT_INTERLACED_FRAG;
     } else {
-        // Check for per-game LCD shader override
-        std::string effective_shader = Settings::values.pp_shader_name.GetValue();
-
-        // Apply per-game LCD shader override if set
-        if (current_per_game_lcd_setting == 1) {
-            // Force LCD on
-            effective_shader = "lcd (builtin)";
-        } else if (current_per_game_lcd_setting == 2) {
-            // Force LCD off
-            effective_shader = "none (builtin)";
-        }
-        // If current_per_game_lcd_setting == 0, use system default (no change)
+        // Per-game choices come in through the per-application config (pp_shader_name)
+        const std::string effective_shader = Settings::values.pp_shader_name.GetValue();
 
         // Both LCD builtins share the same fragment shader; "lcd 4/3 (builtin)" only differs by
         // using the coarse 4/3x grid, signalled to the vertex shader via the lcd_coarse uniform.
@@ -760,7 +770,7 @@ void RendererOpenGL::DrawScreens(const Layout::FramebufferLayout& layout, bool f
 
     if (layout.additional_screen_enabled) {
         const auto& additional_screen = layout.additional_screen;
-        if (!Settings::values.swap_screen.GetValue()) {
+        if (!layout.additional_screen_is_bottom) {
             DrawTopScreen(layout, additional_screen);
         } else {
             DrawBottomScreen(layout, additional_screen);

@@ -1,6 +1,6 @@
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 package org.citra.citra_emu.overlay
 
@@ -13,25 +13,34 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.graphics.drawable.VectorDrawable
+import android.os.Build
 import android.util.AttributeSet
 import android.util.DisplayMetrics
+import android.view.DisplayCutout
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.View
 import android.view.View.OnTouchListener
-import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.preference.PreferenceManager
+import java.lang.NullPointerException
+import kotlin.math.min
+import org.citra.citra_emu.CitraApplication
 import org.citra.citra_emu.NativeLibrary
 import org.citra.citra_emu.R
+import org.citra.citra_emu.features.input.Hotkey
+import org.citra.citra_emu.features.settings.model.BooleanSetting
+import org.citra.citra_emu.features.settings.model.CitraSettings
+import org.citra.citra_emu.utils.ComboHelper
 import org.citra.citra_emu.utils.EmulationMenuSettings
 import org.citra.citra_emu.utils.TurboHelper
 import org.citra.citra_emu.utils.OverlayPreferencesManager
-import java.lang.NullPointerException
-import kotlin.math.min
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -43,7 +52,8 @@ import android.widget.Toast
  * @param context The current [Context].
  * @param attrs   [AttributeSet] for parsing XML attributes.
  */
-class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(context, attrs),
+class InputOverlay(context: Context?, attrs: AttributeSet?) :
+    SurfaceView(context, attrs),
     OnTouchListener {
     private val overlayButtons: MutableSet<InputOverlayDrawableButton> = HashSet()
     private val overlayDpads: MutableSet<InputOverlayDrawableDpad> = HashSet()
@@ -59,7 +69,6 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
     private var buttonBeingConfigured: InputOverlayDrawableButton? = null
     private var dpadBeingConfigured: InputOverlayDrawableDpad? = null
     private var joystickBeingConfigured: InputOverlayDrawableJoystick? = null
-    private val settingsViewModel = NativeLibrary.sEmulationActivity.get()!!.settingsViewModel
 
     // Stores the ID of the pointer that interacted with the 3DS touchscreen.
     private var touchscreenPointerId = -1
@@ -83,6 +92,12 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
 
         // Request focus for the overlay so it has priority on presses.
         requestFocus()
+
+        // Deliver controller axis events as they arrive instead of batching them to the next
+        // frame.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_JOYSTICK)
+        }
     }
 
     override fun draw(canvas: Canvas) {
@@ -95,9 +110,15 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
     private fun swapScreen() {
         val isEnabled = !EmulationMenuSettings.swapScreens
         EmulationMenuSettings.swapScreens = isEnabled
+        val displayRotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            context.display.rotation
+        } else {
+            @Suppress("DEPRECATION")
+            (context as Activity).windowManager.defaultDisplay.rotation
+        }
         NativeLibrary.swapScreens(
             isEnabled,
-            (context as Activity).windowManager.defaultDisplay.rotation
+            displayRotation
         )
     }
 
@@ -229,7 +250,7 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return null
 
-        return if (NativeLibrary.isPortraitMode) {
+        return if (NativeLibrary.isPortraitMode()) {
             val screenWidth = w * 0.9f
             val startX = (w - screenWidth) / 2f
             val topScreenHeight = screenWidth / 1.67f
@@ -265,6 +286,12 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
     override fun onTouch(v: View, event: MotionEvent): Boolean {
         if (isInEditMode) {
             return onTouchWhileEditing(event)
+        }
+
+        // Deliver the touch events as they arrive instead of batching them to the next
+        // frame.
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            requestUnbufferedDispatch(event)
         }
 
         // Intercept drag-select events when popup is active
@@ -318,8 +345,16 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
         for (pointerIndex in pointerList) {
             val pointerId = event.getPointerId(pointerIndex)
 
-            val xPosition = event.getX(pointerIndex).toInt()
-            val yPosition = event.getY(pointerIndex).toInt()
+            var xPosition = event.getX(pointerIndex).toInt()
+            var yPosition = event.getY(pointerIndex).toInt()
+
+            if (CitraSettings.activeSettings.get(BooleanSetting.EXPAND_TO_CUTOUT_AREA)) {
+                val cutout = ViewCompat.getRootWindowInsets(this)?.displayCutout
+                val marginsX = (cutout?.safeInsetLeft?.plus(cutout.safeInsetRight)) ?: 0
+                val marginsY = (cutout?.safeInsetTop?.plus(cutout.safeInsetBottom)) ?: 0
+                xPosition += marginsX
+                yPosition += marginsY
+            }
 
             var hasActiveButtons = false
             for (button in overlayButtons) {
@@ -340,7 +375,7 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
             }
 
             var hasActiveJoystick = false
-            if(!hasActiveButtons && !hasActiveDpad){
+            if (!hasActiveButtons && !hasActiveDpad) {
                 for (joystick in overlayJoysticks) {
                     if (joystick.trackId == pointerId) {
                         hasActiveJoystick = true
@@ -363,13 +398,22 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
 
             var anyOverlayStateChanged = false
             var shouldUpdateView = false
-            if(!hasActiveDpad && !hasActiveJoystick) {
+            if (!hasActiveDpad && !hasActiveJoystick) {
                 for (button in overlayButtons) {
-                    val stateChanged = button.updateStatus(event, pointerIndex, hasActiveButtons, this)
+                    val stateChanged = button.updateStatus(
+                        event,
+                        pointerIndex,
+                        hasActiveButtons,
+                        this
+                    )
                     if (!stateChanged) {
                         continue
                     }
                     anyOverlayStateChanged = true
+                    if (button.id == Hotkey.COMBO_BUTTON.button) {
+                        ComboHelper.comboActivate(button.status)
+                    }
+
 
                     if (button.status == NativeLibrary.ButtonState.PRESSED) {
                         when (button.id) {
@@ -417,7 +461,7 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
                     }
 
                     NativeLibrary.onGamePadEvent(
-                        NativeLibrary.TouchScreenDevice,
+                        NativeLibrary.TOUCHSCREEN_DEVICE,
                         button.id,
                         button.status
                     )
@@ -452,7 +496,7 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
 
                     val axisID = joystick.joystickId
                     NativeLibrary.onGamePadMoveEvent(
-                        NativeLibrary.TouchScreenDevice,
+                        NativeLibrary.TOUCHSCREEN_DEVICE,
                         axisID,
                         joystick.xAxis,
                         joystick.yAxis
@@ -488,22 +532,22 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
                     anyOverlayStateChanged = true
 
                     NativeLibrary.onGamePadEvent(
-                        NativeLibrary.TouchScreenDevice,
+                        NativeLibrary.TOUCHSCREEN_DEVICE,
                         dpad.upId,
                         dpad.upStatus
                     )
                     NativeLibrary.onGamePadEvent(
-                        NativeLibrary.TouchScreenDevice,
+                        NativeLibrary.TOUCHSCREEN_DEVICE,
                         dpad.downId,
                         dpad.downStatus
                     )
                     NativeLibrary.onGamePadEvent(
-                        NativeLibrary.TouchScreenDevice,
+                        NativeLibrary.TOUCHSCREEN_DEVICE,
                         dpad.leftId,
                         dpad.leftStatus
                     )
                     NativeLibrary.onGamePadEvent(
-                        NativeLibrary.TouchScreenDevice,
+                        NativeLibrary.TOUCHSCREEN_DEVICE,
                         dpad.rightId,
                         dpad.rightStatus
                     )
@@ -553,7 +597,6 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
             if (!isActionMove) {
                 break
             }
-
         }
         return true
     }
@@ -563,7 +606,13 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
         val fingerPositionX = event.getX(pointerIndex).toInt()
         val fingerPositionY = event.getY(pointerIndex).toInt()
         val orientation =
-            if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) "-Portrait" else ""
+            if (resources.configuration.orientation ==
+                Configuration.ORIENTATION_PORTRAIT
+            ) {
+                "-Portrait"
+            } else {
+                ""
+            }
 
         // Maybe combine Button and Joystick as subclasses of the same parent?
         // Or maybe create an interface like IMoveableHUDControl?
@@ -585,12 +634,15 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
                     return true
                 }
 
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (buttonBeingConfigured == it) {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (buttonBeingConfigured ==
+                    it
+                ) {
                     // Persist button position by saving new place.
                     saveControlPosition(
                         buttonBeingConfigured!!.id,
                         buttonBeingConfigured!!.bounds.left,
-                        buttonBeingConfigured!!.bounds.top, orientation
+                        buttonBeingConfigured!!.bounds.top,
+                        orientation
                     )
                     buttonBeingConfigured = null
                 }
@@ -619,7 +671,8 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
                     // Persist button position by saving new place.
                     saveControlPosition(
                         dpadBeingConfigured!!.upId,
-                        dpadBeingConfigured!!.bounds.left, dpadBeingConfigured!!.bounds.top,
+                        dpadBeingConfigured!!.bounds.left,
+                        dpadBeingConfigured!!.bounds.top,
                         orientation
                     )
                     dpadBeingConfigured = null
@@ -646,7 +699,8 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
                     saveControlPosition(
                         joystickBeingConfigured!!.joystickId,
                         joystickBeingConfigured!!.bounds.left,
-                        joystickBeingConfigured!!.bounds.top, orientation
+                        joystickBeingConfigured!!.bounds.top,
+                        orientation
                     )
                     joystickBeingConfigured = null
                 }
@@ -876,6 +930,18 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
                 )
             )
         }
+
+        if (preferences.getBoolean("buttonToggle19", false)) {
+            overlayButtons.add(
+                initializeOverlayButton(
+                    context,
+                    R.drawable.button_combo,
+                    R.drawable.button_combo_pressed,
+                    Hotkey.COMBO_BUTTON.button,
+                    orientation
+                )
+            )
+        }
     }
 
     fun refreshControls() {
@@ -946,11 +1012,35 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
 
     private fun defaultOverlayLandscape() {
         // Get screen size
-        val display = (context as Activity).windowManager.defaultDisplay
-        val outMetrics = DisplayMetrics()
-        display.getMetrics(outMetrics)
-        var maxX = outMetrics.heightPixels.toFloat()
-        var maxY = outMetrics.widthPixels.toFloat()
+        val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            context.display
+        } else {
+            @Suppress("DEPRECATION")
+            (context as Activity).windowManager.defaultDisplay
+        }
+        var displayWidth: Float
+        var displayHeight: Float
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val displayMetrics = (context as Activity).windowManager.maximumWindowMetrics.bounds
+            displayWidth = displayMetrics.width().toFloat()
+            displayHeight = displayMetrics.height().toFloat()
+        } else {
+            val displayMetrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            display.getMetrics(displayMetrics)
+            displayWidth = displayMetrics.widthPixels.toFloat()
+            displayHeight = displayMetrics.heightPixels.toFloat()
+        }
+        val cutout: DisplayCutout? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            context.display.cutout
+        } else {
+            @Suppress("DEPRECATION")
+            (context as Activity).windowManager.defaultDisplay.cutout
+        }
+        val marginsX = (cutout?.safeInsetLeft?.plus(cutout.safeInsetRight)) ?: 0
+        val marginsY = (cutout?.safeInsetTop?.plus(cutout.safeInsetBottom)) ?: 0
+        var maxX = displayWidth - marginsX
+        var maxY = displayHeight - marginsY
         // Height and width changes depending on orientation. Use the larger value for height.
         if (maxY > maxX) {
             val tmp = maxX
@@ -1113,16 +1203,48 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
                 NativeLibrary.ButtonType.BUTTON_MENU.toString() + "-Y",
                 resources.getInteger(R.integer.N3DS_BUTTON_MENU_Y).toFloat() / 1000 * maxY
             )
+            .putFloat(
+                Hotkey.COMBO_BUTTON.button.toString() + "-X",
+                resources.getInteger(R.integer.N3DS_BUTTON_COMBO_X).toFloat() / 1000 * maxX
+            )
+            .putFloat(
+                Hotkey.COMBO_BUTTON.button.toString() + "-Y",
+                resources.getInteger(R.integer.N3DS_BUTTON_COMBO_Y).toFloat() / 1000 * maxY
+            )
             .apply()
     }
 
     private fun defaultOverlayPortrait() {
         // Get screen size
-        val display = (context as Activity).windowManager.defaultDisplay
-        val outMetrics = DisplayMetrics()
-        display.getMetrics(outMetrics)
-        var maxX = outMetrics.heightPixels.toFloat()
-        var maxY = outMetrics.widthPixels.toFloat()
+        val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            context.display
+        } else {
+            @Suppress("DEPRECATION")
+            (context as Activity).windowManager.defaultDisplay
+        }
+        var displayWidth: Float
+        var displayHeight: Float
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val displayMetrics = (context as Activity).windowManager.maximumWindowMetrics.bounds
+            displayWidth = displayMetrics.width().toFloat()
+            displayHeight = displayMetrics.height().toFloat()
+        } else {
+            val displayMetrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            display.getMetrics(displayMetrics)
+            displayWidth = displayMetrics.widthPixels.toFloat()
+            displayHeight = displayMetrics.heightPixels.toFloat()
+        }
+        val cutout: DisplayCutout? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            context.display.cutout
+        } else {
+            @Suppress("DEPRECATION")
+            (context as Activity).windowManager.defaultDisplay.cutout
+        }
+        val marginsX = (cutout?.safeInsetLeft?.plus(cutout.safeInsetRight)) ?: 0
+        val marginsY = (cutout?.safeInsetTop?.plus(cutout.safeInsetBottom)) ?: 0
+        var maxX = displayWidth - marginsX
+        var maxY = displayHeight - marginsY
         // Height and width changes depending on orientation. Use the larger value for height.
         if (maxY < maxX) {
             val tmp = maxX
@@ -1288,12 +1410,18 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
                 NativeLibrary.ButtonType.BUTTON_MENU.toString() + portrait + "-Y",
                 resources.getInteger(R.integer.N3DS_BUTTON_MENU_PORTRAIT_Y).toFloat() / 1000 * maxY
             )
+            .putFloat(
+                Hotkey.COMBO_BUTTON.button.toString() + portrait + "-X",
+                resources.getInteger(R.integer.N3DS_BUTTON_COMBO_PORTRAIT_X).toFloat() / 1000 * maxX
+            )
+            .putFloat(
+                Hotkey.COMBO_BUTTON.button.toString() + portrait + "-Y",
+                resources.getInteger(R.integer.N3DS_BUTTON_COMBO_PORTRAIT_Y).toFloat() / 1000 * maxY
+            )
             .apply()
     }
 
-    override fun isInEditMode(): Boolean {
-        return isInEditMode
-    }
+    override fun isInEditMode(): Boolean = isInEditMode
 
     companion object {
         private const val LONG_PRESS_THRESHOLD_MS = 350L
@@ -1428,7 +1556,6 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
             scale *= (preferences.getInt("controlScale", 50) + 50).toFloat()
             scale /= 100f
 
-
             scale *= (preferences.getInt("controlScale-$buttonId", 50) + 50).toFloat()
             scale /= 100f
           
@@ -1438,7 +1565,13 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
             val defaultStateBitmap = getBitmap(context, defaultResId, scale)
             val pressedStateBitmap = getBitmap(context, pressedResId, scale)
             val overlayDrawable =
-                InputOverlayDrawableButton(res, defaultStateBitmap, pressedStateBitmap, buttonId, opacity)
+                InputOverlayDrawableButton(
+                    res,
+                    defaultStateBitmap,
+                    pressedStateBitmap,
+                    buttonId,
+                    opacity
+                )
 
             // The X and Y coordinates of the InputOverlayDrawableButton on the InputOverlay.
             // These were set in the input overlay configuration menu.
@@ -1490,11 +1623,13 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
             scale *= (preferences.getInt("controlScale", 50) + 50).toFloat()
             scale /= 100f
 
-            scale *= (preferences.getInt(
-                "controlScale-" + NativeLibrary.ButtonType.DPAD,
-                50
-            ) + 50).toFloat()
-            
+            scale *= (
+                preferences.getInt(
+                    "controlScale-" + NativeLibrary.ButtonType.DPAD,
+                    50
+                ) + 50
+                ).toFloat()
+
             scale /= 100f
           
             val opacity: Int = preferences.getInt("controlOpacity", 100) * 255 / 100
@@ -1502,7 +1637,8 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) : SurfaceView(contex
             // Initialize the InputOverlayDrawableDpad.
             val defaultStateBitmap = getBitmap(context, defaultResId, scale)
             val pressedOneDirectionStateBitmap = getBitmap(context, pressedOneDirectionResId, scale)
-            val pressedTwoDirectionsStateBitmap = getBitmap(context, pressedTwoDirectionsResId, scale)
+            val pressedTwoDirectionsStateBitmap =
+                getBitmap(context, pressedTwoDirectionsResId, scale)
             val overlayDrawable = InputOverlayDrawableDpad(
                 res,
                 defaultStateBitmap,

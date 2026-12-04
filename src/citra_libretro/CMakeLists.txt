@@ -31,6 +31,11 @@ add_library(azahar_libretro SHARED
 
 create_target_directory_groups(azahar_libretro)
 
+if (BSD STREQUAL "NetBSD")
+    include(DisablePaxMprotect)
+    disable_pax_mprotect(azahar_libretro)
+endif()
+
 target_link_libraries(citra_common PRIVATE libretro)
 target_link_libraries(citra_core PRIVATE libretro)
 target_link_libraries(video_core PRIVATE libretro)
@@ -82,10 +87,6 @@ if(IOS)
   target_compile_definitions(azahar_libretro_common PRIVATE IOS)
   target_compile_definitions(azahar_libretro PRIVATE IOS)
   target_link_libraries(azahar_libretro PRIVATE "-framework CoreFoundation" "-framework Foundation")
-endif()
-
-if (SSE42_COMPILE_OPTION)
-  target_compile_definitions(azahar_libretro PRIVATE CITRA_HAS_SSE42)
 endif()
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR

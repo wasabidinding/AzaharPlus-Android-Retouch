@@ -85,7 +85,7 @@ class BorderOverlayView @JvmOverloads constructor(
                 drawScreenBordersWithRealCoords(canvas, screenLayout)
             } else {
                 // Fallback: use estimated positions
-                val isPortrait = NativeLibrary.isPortraitMode
+                val isPortrait = NativeLibrary.isPortraitMode()
                 drawScreenBorders(canvas, isPortrait)
             }
         } catch (e: Exception) {

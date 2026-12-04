@@ -1,8 +1,6 @@
-//FILE MODIFIED BY AzaharPlus APRIL 2025
-
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 package org.citra.citra_emu
 
@@ -15,26 +13,31 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.provider.OpenableColumns
 import android.text.Html
+import android.text.TextUtils
 import android.text.method.LinkMovementMethod
 import android.view.Surface
 import android.view.View
 import android.widget.TextView
 import androidx.annotation.Keep
+import androidx.annotation.StringRes
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.fragment.app.DialogFragment
 import androidx.preference.PreferenceManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import java.lang.ref.WeakReference
+import java.util.Date
 import org.citra.citra_emu.activities.EmulationActivity
 import org.citra.citra_emu.model.Game
 import org.citra.citra_emu.utils.BuildUtil
 import org.citra.citra_emu.utils.FileUtil
+import org.citra.citra_emu.utils.GraphicsUtil
 import org.citra.citra_emu.utils.Log
+import org.citra.citra_emu.utils.NetPlayManager
 import org.citra.citra_emu.utils.RemovableStorageHelper
 import org.citra.citra_emu.viewmodel.CompressProgressDialogViewModel
-import java.lang.ref.WeakReference
-import java.util.Date
 
 /**
  * Class which contains methods that interact
@@ -44,7 +47,7 @@ object NativeLibrary {
     /**
      * Default touchscreen device
      */
-    const val TouchScreenDevice = "Touchscreen"
+    const val TOUCHSCREEN_DEVICE = "Touchscreen"
 
     @JvmField
     var sEmulationActivity = WeakReference<EmulationActivity?>(null)
@@ -136,10 +139,8 @@ object NativeLibrary {
      */
     external fun setUserDirectory(directory: String)
 
-    data class InstalledGame(
-        val path: String,
-        val mediaType: Game.MediaType
-    )
+    data class InstalledGame(val path: String, val mediaType: Game.MediaType)
+
     fun getInstalledGamePaths(): Array<InstalledGame> {
         val games = getInstalledGamePathsImpl()
 
@@ -160,6 +161,7 @@ object NativeLibrary {
             }
         }.toTypedArray()
     }
+
     private external fun getInstalledGamePathsImpl(): Array<String?>
 
     // Create the config.ini file.
@@ -178,16 +180,9 @@ object NativeLibrary {
      */
     external fun run(path: String)
 
-    /**
-     * Temporarily override the graphics API for the next run.
-     * Pass 0 to clear override, 1 for OpenGL, 2 for Vulkan.
-     */
-    external fun setOverrideGraphicsApi(api: Int)
-
     // Surface Handling
     external fun surfaceChanged(surf: Surface)
     external fun surfaceDestroyed()
-    external fun doFrame()
 
     /**
      * Re-presents the last rendered frame on the current surface without advancing emulation.
@@ -283,26 +278,26 @@ object NativeLibrary {
     external fun playTimeManagerStop()
     external fun playTimeManagerGetPlayTime(titleId: Long): Long
     external fun playTimeManagerGetCurrentTitleId(): Long
+    external fun getSystemUsername(): String
 
-    /**
-     * Gets the per-game LCD shader setting for the current running title
-     * Returns: 0 = system default, 1 = LCD on, 2 = LCD off
-     */
-    external fun getPerGameLcdSetting(titleId: Long): Int
-
-    /**
-     * Updates the per-game LCD shader setting
-     * @param setting 0 = system default, 1 = LCD on, 2 = LCD off
-     */
-    external fun updatePerGameLcdSetting(setting: Int)
-
+    external fun resetProgramId()
     private external fun uninstallTitle(titleId: Long, mediaType: Int): Boolean
-    fun uninstallTitle(titleId: Long, mediaType: Game.MediaType): Boolean {
-        return uninstallTitle(titleId, mediaType.value)
-    }
+    fun uninstallTitle(titleId: Long, mediaType: Game.MediaType): Boolean =
+        uninstallTitle(titleId, mediaType.value)
+
     external fun downloadTitleFromNus(title: Long): InstallStatus
+    external fun importZipPass(path: String): Int
+    external fun importQueuedZipPass(): Int
+
+    external fun exportZipPass(path: String): Int
+    external fun clearStreetPassConfig(): Int
 
     external fun nativeFileExists(path: String): Boolean
+
+    external fun deleteOpenGLShaderCache(titleId: Long)
+    external fun deleteVulkanShaderCache(titleId: Long)
+
+    external fun addDefaultSetting(key: String, value: String)
 
     private var coreErrorAlertResult = false
     private val coreErrorAlertLock = Object()
@@ -344,7 +339,10 @@ object NativeLibrary {
 
             CoreError.ErrorSavestate -> {
                 title = emulationActivity.getString(R.string.save_load_error)
-                message = details
+                message = emulationActivity.getString(
+                    R.string.savestate_error_message,
+                    TextUtils.htmlEncode(details)
+                )
                 canContinue = true
             }
 
@@ -358,6 +356,25 @@ object NativeLibrary {
                 title = emulationActivity.getString(R.string.invalid_system_mode)
                 message = emulationActivity.getString(R.string.invalid_system_mode_message)
                 canContinue = false
+            }
+
+            CoreError.ErrorCoreExceptionRaised -> {
+                title = emulationActivity.getString(R.string.fatal_error)
+                message = emulationActivity.getString(R.string.fatal_error_message)
+                canContinue = false
+            }
+
+            CoreError.ErrorSavestateBuildMismatch -> {
+                title = emulationActivity.getString(R.string.core_error_savestate_build_mismatch)
+                message =
+                    emulationActivity.getString(R.string.savestate_build_mismatch_message, details)
+                canContinue = true
+            }
+
+            CoreError.ErrorShaderCacheCrash -> {
+                title = emulationActivity.getString(R.string.shader_cache_crash)
+                message = emulationActivity.getString(R.string.shader_cache_crash_message)
+                canContinue = true
             }
 
             CoreError.ErrorUnknown -> {
@@ -384,11 +401,12 @@ object NativeLibrary {
         return coreErrorAlertResult
     }
 
-    @get:Keep
-    @get:JvmStatic
-    val isPortraitMode: Boolean
-        get() = CitraApplication.appContext.resources.configuration.orientation ==
-                Configuration.ORIENTATION_PORTRAIT
+    @Keep
+    @JvmStatic
+    fun isPortraitMode(): Boolean = (
+        CitraApplication.appContext.resources.configuration.orientation ==
+            Configuration.ORIENTATION_PORTRAIT
+        )
 
     @Keep
     @JvmStatic
@@ -437,11 +455,11 @@ object NativeLibrary {
             } else {
                 alertResult = false
                 builder
-                    .setPositiveButton(android.R.string.yes) { _: DialogInterface, _: Int ->
+                    .setPositiveButton(android.R.string.ok) { _: DialogInterface, _: Int ->
                         alertResult = true
                         synchronized(alertLock) { alertLock.notify() }
                     }
-                    .setNegativeButton(android.R.string.no) { _: DialogInterface, _: Int ->
+                    .setNegativeButton(android.R.string.cancel) { _: DialogInterface, _: Int ->
                         alertResult = false
                         synchronized(alertLock) { alertLock.notify() }
                     }
@@ -482,7 +500,7 @@ object NativeLibrary {
             return
         }
 
-        if (resultCode == EmulationErrorDialogFragment.ShutdownRequested) {
+        if (resultCode == CoreError.ShutdownRequested.value) {
             emulationActivity.finish()
             return
         }
@@ -501,24 +519,58 @@ object NativeLibrary {
         override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
             emulationActivity = requireActivity() as EmulationActivity
 
-            var captionId = R.string.loader_error_invalid_format
-            val result = requireArguments().getInt(RESULT_CODE)
-            if (result == ErrorLoader_ErrorEncrypted) {
-                captionId = R.string.loader_error_encrypted
-            }
-            if (result == ErrorArticDisconnected) {
-                captionId = R.string.artic_base
+            val coreError = CoreError.fromInt(requireArguments().getInt(RESULT_CODE))
+            val title: String
+            val message: String
+            when (coreError) {
+                CoreError.ErrorGetLoader,
+                CoreError.ErrorLoaderErrorInvalidFormat,
+                CoreError.ErrorSystemMode -> {
+                    title = getString(R.string.loader_error_invalid_format)
+                    message = getString(R.string.loader_error_invalid_format_description)
+                }
+
+                CoreError.ErrorLoaderErrorEncrypted -> {
+                    title = getString(R.string.loader_error_encrypted)
+                    message = getString(R.string.loader_error_encrypted_description)
+                }
+
+                CoreError.ErrorArticDisconnected -> {
+                    title = getString(R.string.artic_base)
+                    message = getString(R.string.artic_server_comm_error)
+                }
+
+                CoreError.ErrorN3DSApplication -> {
+                    title = getString(R.string.loader_error_invalid_system_mode)
+                    message = getString(R.string.loader_error_invalid_system_mode_description)
+                }
+
+                CoreError.ErrorLoaderErrorPatches -> {
+                    title = getString(R.string.loader_error_applying_patches)
+                    message = getString(R.string.loader_error_applying_patches_description)
+                }
+
+                CoreError.ErrorLoaderErrorPatchesInvalidTitle -> {
+                    title = getString(R.string.loader_error_applying_patches)
+                    message = getString(R.string.loader_error_patch_wrong_application)
+                }
+
+                else -> {
+                    title = getString(R.string.loader_error_generic_title)
+                    message = getString(
+                        R.string.loader_error_generic,
+                        getString(coreError.stringRes),
+                        coreError.value
+                    )
+                }
             }
 
             val alert = MaterialAlertDialogBuilder(requireContext())
-                .setTitle(captionId)
+                .setTitle(title)
                 .setMessage(
                     Html.fromHtml(
-                        if (result == ErrorArticDisconnected)
-                            CitraApplication.appContext.resources.getString(R.string.artic_server_comm_error)
-                        else
-                            CitraApplication.appContext.resources.getString(R.string.redump_games),
-                    Html.FROM_HTML_MODE_LEGACY
+                        message,
+                        Html.FROM_HTML_MODE_LEGACY
                     )
                 )
                 .setPositiveButton(android.R.string.ok) { _: DialogInterface?, _: Int ->
@@ -538,20 +590,6 @@ object NativeLibrary {
             const val TAG = "EmulationErrorDialogFragment"
 
             const val RESULT_CODE = "resultcode"
-
-            const val Success = 0
-            const val ErrorNotInitialized = 1
-            const val ErrorGetLoader = 2
-            const val ErrorSystemMode = 3
-            const val ErrorLoader = 4
-            const val ErrorLoader_ErrorEncrypted = 5
-            const val ErrorLoader_ErrorInvalidFormat = 6
-            const val ErrorLoader_ErrorGBATitle = 7
-            const val ErrorSystemFiles = 8
-            const val ErrorSavestate = 9
-            const val ErrorArticDisconnected = 10
-            const val ShutdownRequested = 11
-            const val ErrorUnknown = 12
 
             fun newInstance(resultCode: Int): EmulationErrorDialogFragment {
                 val args = Bundle()
@@ -649,10 +687,19 @@ object NativeLibrary {
     // Notifies that the activity is now in foreground and camera devices can now be reloaded
     external fun reloadCameraDevices()
 
+    external fun makeAmiibo(id: String?, filepath: String?): Boolean
+
     external fun loadAmiibo(path: String?): Boolean
+
+    external fun registerBundle(path: String?): Boolean
+
+    external fun registerCci(path: String?): Boolean
 
     external fun removeAmiibo()
 
+    external fun getProgramId(): String
+
+    // One more than the core's SaveStateSlotCount: the last slot is the dedicated auto-save slot
     const val SAVESTATE_SLOT_COUNT = 12
     const val QUICKSAVE_SLOT = 0
     const val AUTO_SAVE_SLOT = SAVESTATE_SLOT_COUNT - 1
@@ -676,7 +723,7 @@ object NativeLibrary {
     fun loadStateIfAvailable(slot: Int): Boolean {
         var available = false
         getSavestateInfo()?.forEach {
-            if (it.slot == slot){
+            if (it.slot == slot) {
                 available = true
                 return@forEach
             }
@@ -714,19 +761,17 @@ object NativeLibrary {
     // Compression / Decompression
     private external fun compressFileNative(inputPath: String?, outputPath: String): Int
 
-    fun compressFile(inputPath: String?, outputPath: String): CompressStatus {
-        return CompressStatus.fromValue(
+    fun compressFile(inputPath: String?, outputPath: String): CompressStatus =
+        CompressStatus.fromValue(
             compressFileNative(inputPath, outputPath)
         )
-    }
 
     private external fun decompressFileNative(inputPath: String?, outputPath: String): Int
 
-    fun decompressFile(inputPath: String?, outputPath: String): CompressStatus {
-        return CompressStatus.fromValue(
+    fun decompressFile(inputPath: String?, outputPath: String): CompressStatus =
+        CompressStatus.fromValue(
             decompressFileNative(inputPath, outputPath)
         )
-    }
 
     external fun getRecommendedExtension(inputPath: String?, shouldCompress: Boolean): String
 
@@ -735,6 +780,26 @@ object NativeLibrary {
     fun onCompressProgress(total: Long, current: Long) {
         CompressProgressDialogViewModel.update(total, current)
     }
+
+    @Keep
+    @JvmStatic
+    fun addNetPlayMessage(type: Int, message: String) {
+        val emulationActivity = sEmulationActivity.get()
+        if (emulationActivity != null) {
+            emulationActivity.addNetPlayMessages(type, message)
+        }
+        else {
+            NetPlayManager.addNetPlayMessage(type, message)
+        }
+    }
+
+    @Keep
+    @JvmStatic
+    fun clearChat() {
+        NetPlayManager.clearChat()
+    }
+
+    external fun initMultiplayer()
 
     @Keep
     @JvmStatic
@@ -760,27 +825,26 @@ object NativeLibrary {
 
     @Keep
     @JvmStatic
-    fun openContentUri(path: String, openMode: String): Int =
-        if (FileUtil.isNativePath(path)) {
-            CitraApplication.documentsTree.openContentUri(path, openMode)
-        } else {
-            FileUtil.openContentUri(path, openMode)
-        }
+    fun openContentUri(path: String, openMode: String): Int = if (FileUtil.isNativePath(path)) {
+        CitraApplication.documentsTree.openContentUri(path, openMode)
+    } else {
+        FileUtil.openContentUri(path, openMode)
+    }
 
     @Keep
     @JvmStatic
-    fun getFilesName(path: String): Array<String?> =
-        if (FileUtil.isNativePath(path)) {
-            CitraApplication.documentsTree.getFilesName(path)
-        } else {
-            FileUtil.getFilesName(path)
-        }
+    fun getFilesName(path: String): Array<String?> = if (FileUtil.isNativePath(path)) {
+        CitraApplication.documentsTree.getFilesName(path)
+    } else {
+        FileUtil.getFilesName(path)
+    }
 
     @Keep
     @JvmStatic
     fun getNativePath(uri: Uri): String {
         BuildUtil.assertNotGooglePlay()
 
+        val context = CitraApplication.appContext
         val dirSep = "/"
 
         val uriString = uri.toString()
@@ -795,20 +859,71 @@ object NativeLibrary {
         val pathSegment = uri.lastPathSegment ?: return ""
         val virtualPath = pathSegment.substringAfter(":")
 
-        if (pathSegment.startsWith("primary:")) { // User directory is located in primary storage
+        if (pathSegment.startsWith("primary:")) { // Path is located in primary storage
             val primaryStoragePath = Environment.getExternalStorageDirectory().absolutePath
-            return primaryStoragePath + dirSep + virtualPath
-        } else { // User directory probably located on a removable storage device
+            android.util.Log.v(
+                "NativeLibrary",
+                "Successfully resolved URI of type PRIMARY: $uri)"
+            )
+            if(virtualPath.startsWith(primaryStoragePath))
+                return virtualPath
+            else
+                return primaryStoragePath + dirSep + virtualPath
+        } else if (uriString // Path is likely located in the /Download folder
+                .startsWith("content://com.android.providers.downloads.documents/document/msf")
+        ) {
+            var fileName: String? = null
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    fileName = cursor.getString(0)
+                }
+            }
+            if (fileName == null) {
+                android.util.Log.e(
+                    "NativeLibrary",
+                    "Unable to resolve URI to real file (URI: $uri)"
+                )
+                return ""
+            }
+            val downloadsPath = Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS
+            ).absolutePath
+            android.util.Log.v(
+                "NativeLibrary",
+                "Successfully resolved URI of type DOWNLOAD with fileName '$fileName': $uri)"
+            )
+            if(fileName.startsWith(downloadsPath))
+                return fileName
+            else
+                return downloadsPath + dirSep + fileName
+        } else { // Path is probably located on a removable storage device
             val storageIdString = pathSegment.substringBefore(":")
-            val removablePath = RemovableStorageHelper.getRemovableStoragePath(CitraApplication.appContext, storageIdString)
+            val removablePath = RemovableStorageHelper.getRemovableStoragePath(
+                CitraApplication.appContext,
+                storageIdString
+            )
 
             if (removablePath == null) {
-                android.util.Log.e("NativeLibrary",
+                android.util.Log.e(
+                    "NativeLibrary",
                     "Unknown mount location for storage device '$storageIdString' (URI: $uri)"
                 )
                 return ""
             }
-            return removablePath + dirSep + virtualPath
+            android.util.Log.v(
+                "NativeLibrary",
+                "Successfully resolved URI of type EXTERNAL: $uri)"
+            )
+            if(virtualPath.startsWith(removablePath))
+                return virtualPath
+            else
+                return removablePath + dirSep + virtualPath
         }
     }
 
@@ -823,12 +938,11 @@ object NativeLibrary {
 
     @Keep
     @JvmStatic
-    fun getSize(path: String): Long =
-        if (FileUtil.isNativePath(path)) {
-            CitraApplication.documentsTree.getFileSize(path)
-        } else {
-            FileUtil.getFileSize(path)
-        }
+    fun getSize(path: String): Long = if (FileUtil.isNativePath(path)) {
+        CitraApplication.documentsTree.getFileSize(path)
+    } else {
+        FileUtil.getFileSize(path)
+    }
 
     @Keep
     @JvmStatic
@@ -836,21 +950,23 @@ object NativeLibrary {
 
     @Keep
     @JvmStatic
-    fun fileExists(path: String): Boolean =
-        if (FileUtil.isNativePath(path)) {
-            CitraApplication.documentsTree.exists(path)
-        } else {
-            FileUtil.exists(path)
-        }
+    fun isUsingAngleForOpenGL(): Boolean = GraphicsUtil.isUsingAngleForOpenGL()
 
     @Keep
     @JvmStatic
-    fun isDirectory(path: String): Boolean =
-        if (FileUtil.isNativePath(path)) {
-            CitraApplication.documentsTree.isDirectory(path)
-        } else {
-            FileUtil.isDirectory(path)
-        }
+    fun fileExists(path: String): Boolean = if (FileUtil.isNativePath(path)) {
+        CitraApplication.documentsTree.exists(path)
+    } else {
+        FileUtil.exists(path)
+    }
+
+    @Keep
+    @JvmStatic
+    fun isDirectory(path: String): Boolean = if (FileUtil.isNativePath(path)) {
+        CitraApplication.documentsTree.isDirectory(path)
+    } else {
+        FileUtil.isDirectory(path)
+    }
 
     @Keep
     @JvmStatic
@@ -858,19 +974,18 @@ object NativeLibrary {
         sourcePath: String,
         destinationParentPath: String,
         destinationFilename: String
-    ): Boolean =
-        if (FileUtil.isNativePath(sourcePath) &&
-            FileUtil.isNativePath(destinationParentPath)
-        ) {
-            CitraApplication.documentsTree
-                .copyFile(sourcePath, destinationParentPath, destinationFilename)
-        } else {
-            FileUtil.copyFile(
-                Uri.parse(sourcePath),
-                Uri.parse(destinationParentPath),
-                destinationFilename
-            )
-        }
+    ): Boolean = if (FileUtil.isNativePath(sourcePath) &&
+        FileUtil.isNativePath(destinationParentPath)
+    ) {
+        CitraApplication.documentsTree
+            .copyFile(sourcePath, destinationParentPath, destinationFilename)
+    } else {
+        FileUtil.copyFile(
+            Uri.parse(sourcePath),
+            Uri.parse(destinationParentPath),
+            destinationFilename
+        )
+    }
 
     @Keep
     @JvmStatic
@@ -905,19 +1020,36 @@ object NativeLibrary {
 
     @Keep
     @JvmStatic
-    fun deleteDocument(path: String): Boolean =
-        if (FileUtil.isNativePath(path)) {
-            CitraApplication.documentsTree.deleteDocument(path)
-        } else {
-            FileUtil.deleteDocument(path)
-        }
+    fun deleteDocument(path: String): Boolean = if (FileUtil.isNativePath(path)) {
+        CitraApplication.documentsTree.deleteDocument(path)
+    } else {
+        FileUtil.deleteDocument(path)
+    }
 
-    enum class CoreError {
-        ErrorSystemFiles,
-        ErrorSavestate,
-        ErrorArticDisconnected,
-        ErrorN3DSApplication,
-        ErrorUnknown
+    enum class CoreError(val value: Int, @StringRes val stringRes: Int) {
+        Success(0, R.string.core_error_success),
+        ErrorNotInitialized(1, R.string.core_error_not_initialized),
+        ErrorGetLoader(2, R.string.core_error_get_loader),
+        ErrorSystemMode(3, R.string.core_error_system_mode),
+        ErrorLoader(4, R.string.core_error_loader),
+        ErrorLoaderErrorEncrypted(5, R.string.core_error_loader_encrypted),
+        ErrorLoaderErrorInvalidFormat(6, R.string.core_error_loader_invalid_format),
+        ErrorLoaderErrorGBATitle(7, R.string.core_error_loader_gba_title),
+        ErrorLoaderErrorPatches(8, R.string.core_error_loader_error_patches),
+        ErrorLoaderErrorPatchesInvalidTitle(9, R.string.core_error_loader_patches_invalid_title),
+        ErrorSystemFiles(10, R.string.core_error_system_files),
+        ErrorSavestate(11, R.string.core_error_savestate),
+        ErrorArticDisconnected(12, R.string.core_error_artic_disconnected),
+        ErrorN3DSApplication(13, R.string.core_error_n3ds_application),
+        ErrorCoreExceptionRaised(14, R.string.core_error_core_exception_raised),
+        ErrorSavestateBuildMismatch(15, R.string.core_error_savestate_build_mismatch),
+        ShutdownRequested(16, R.string.core_error_shutdown_requested),
+        ErrorUnknown(17, R.string.core_error_unknown),
+        ErrorShaderCacheCrash(18, R.string.core_error_shader_cache_crash);
+
+        companion object {
+            fun fromInt(value: Int): CoreError = entries.find { it.value == value } ?: ErrorUnknown
+        }
     }
 
     enum class InstallStatus {
@@ -938,7 +1070,12 @@ object NativeLibrary {
             val canContinue = requireArguments().getBoolean(CAN_CONTINUE)
             val dialog = MaterialAlertDialogBuilder(requireContext())
                 .setTitle(title)
-                .setMessage(message)
+                .setMessage(
+                    Html.fromHtml(
+                        message,
+                        Html.FROM_HTML_MODE_LEGACY
+                    )
+                )
             if (canContinue) {
                 dialog.setPositiveButton(R.string.continue_button) { _: DialogInterface?, _: Int ->
                     coreErrorAlertResult = true
@@ -949,7 +1086,11 @@ object NativeLibrary {
                 coreErrorAlertResult = false
                 userChosen = true
             }
-            return dialog.show()
+            val alert = dialog.create()
+            alert.show()
+            val alertMessage = alert.findViewById<View>(android.R.id.message) as TextView
+            alertMessage.movementMethod = LinkMovementMethod.getInstance()
+            return alert
         }
 
         override fun onDismiss(dialog: DialogInterface) {
@@ -968,7 +1109,11 @@ object NativeLibrary {
             const val MESSAGE = "message"
             const val CAN_CONTINUE = "canContinue"
 
-            fun newInstance(title: String, message: String, canContinue: Boolean): CoreErrorDialogFragment {
+            fun newInstance(
+                title: String,
+                message: String,
+                canContinue: Boolean
+            ): CoreErrorDialogFragment {
                 val frag = CoreErrorDialogFragment()
                 val args = Bundle()
                 args.putString(TITLE, title)
@@ -1018,6 +1163,8 @@ object NativeLibrary {
         const val DPAD = 780
         const val BUTTON_DEBUG = 781
         const val BUTTON_GPIO14 = 782
+
+        // TODO: replace these with Hotkey buttons - they aren't native!
         const val BUTTON_SWAP = 800
         const val BUTTON_TURBO = 801
         const val BUTTON_QUICK_SAVE = 802

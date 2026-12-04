@@ -28,7 +28,7 @@ object HotCornerSettings {
     enum class HotCornerAction(val keySuffix: String, val accessibilityDescriptionResId: Int?) {
         NONE("none", null),
         PAUSE_RESUME("pause_resume", R.string.pause_emulation),
-        TOGGLE_TURBO("toggle_turbo", R.string.turbo_limit_hotkey),
+        TOGGLE_TURBO("toggle_turbo", R.string.turbo_toggle_hotkey),
         QUICK_SAVE("quick_save", R.string.button_quick_save),
         QUICK_LOAD("quick_load", R.string.button_quick_load),
         OPEN_MENU("open_menu", R.string.button_menu),

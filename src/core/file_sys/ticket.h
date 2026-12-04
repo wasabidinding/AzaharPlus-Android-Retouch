@@ -1,8 +1,6 @@
-//FILE MODIFIED BY AzaharPlus APRIL 2025
-
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2018-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #pragma once
 
@@ -51,9 +49,8 @@ public:
         u8 audit;
         INSERT_PADDING_BYTES(0x42);
         std::array<LimitEntry, 0x8> limits;
-        std::array<u8, 0xAC> content_index;
     };
-    static_assert(sizeof(Body) == 0x210, "Ticket body structure size is wrong");
+    static_assert(sizeof(Body) == 0x164, "Ticket body structure size is wrong");
 #pragma pack(pop)
 
     Loader::ResultStatus DoTitlekeyFixup();
@@ -78,9 +75,28 @@ public:
 
     bool IsPersonal() const;
 
+    u32 GetConsoleID() const {
+        return ticket_body.console_id;
+    }
+    u32 GetSignatureType() const {
+        return signature_type;
+    }
+    const std::vector<u8>& GetSignature() const {
+        return ticket_signature;
+    }
+    u8 GetFormatVersion() const {
+        return ticket_body.version;
+    }
+    std::string GetIssuer() const;
+
+    std::vector<u8> GetSignedData() const;
+
     bool HasRights(u16 index) {
         return content_index.HasRights(index);
     }
+
+    /// Result of the last Load, Error if nothing was loaded.
+    Loader::ResultStatus LoadResult() const;
 
     class ContentIndex {
     public:
@@ -111,9 +127,13 @@ public:
 
         ContentIndex() {}
 
-        void Load(Ticket* p, const std::vector<u8>& data) {
-            parent = p;
+        void Load(u64 title_id_, u64 ticket_id_, const std::vector<u8>& data) {
+            title_id = title_id_;
+            ticket_id = ticket_id_;
             content_index = data;
+            loaded = true;
+            initialized = false;
+            rights.clear();
         }
 
         const std::vector<u8>& GetRaw() const {
@@ -128,7 +148,9 @@ public:
         bool initialized = false;
         std::vector<u8> content_index;
         std::vector<RightsField> rights;
-        Ticket* parent = nullptr;
+        u64 title_id = 0;
+        u64 ticket_id = 0;
+        bool loaded = false;
     };
 
 private:
@@ -136,6 +158,7 @@ private:
     u32_be signature_type;
     std::vector<u8> ticket_signature;
     ContentIndex content_index;
+    std::optional<Loader::ResultStatus> load_result;
 
     size_t serialized_size = 0;
 };

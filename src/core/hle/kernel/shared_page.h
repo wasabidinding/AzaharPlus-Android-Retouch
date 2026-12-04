@@ -1,8 +1,6 @@
-//FILE MODIFIED BY AzaharPlus APRIL 2025
-
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2015-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #pragma once
 
@@ -32,6 +30,8 @@ namespace SharedPage {
 
 // See http://3dbrew.org/wiki/Configuration_Memory#Shared_Memory_Page_For_ARM11_Processes
 
+std::chrono::seconds GetInitTime(u64 override_init_time);
+
 struct DateTime {
     u64_le date_time;                  // 0
     u64_le update_tick;                // 8
@@ -44,13 +44,10 @@ union BatteryState {
     u8 raw;
     BitField<0, 1, u8> is_adapter_connected;
     BitField<1, 1, u8> is_charging;
-    BitField<2, 3, u8> charge_level;
+    BitField<2, 3, u8> charge_level; // Same as PTM::ChargeLevels
 };
 
 using MacAddress = std::array<u8, 6>;
-
-// Default MAC address in the Nintendo 3DS range
-constexpr MacAddress DefaultMac = {0x40, 0xF4, 0x07, 0x00, 0x00, 0x00};
 
 enum class WifiLinkLevel : u8 {
     Off = 0,
@@ -111,6 +108,10 @@ public:
     void Set3DLed(u8);
 
     void Set3DSlider(float);
+
+    void SetBatteryState(const BatteryState& state);
+
+    const BatteryState& GetBatteryState();
 
     SharedPageDef& GetSharedPage();
 

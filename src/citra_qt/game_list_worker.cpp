@@ -1,10 +1,10 @@
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2018-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 // Copyright 2018 yuzu emulator team
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 #include <memory>
 #include <string>
@@ -22,6 +22,8 @@
 #include "core/hle/service/am/am.h"
 #include "core/hle/service/fs/archive.h"
 #include "core/loader/loader.h"
+#include "core/loader/ncch.h"
+#include "core/core.h"
 
 namespace {
 bool HasSupportedFileExtension(const std::string& file_name) {
@@ -52,6 +54,12 @@ void GameListWorker::AddFstEntriesToGameList(const std::string& dir_path, unsign
         const std::string physical_name = directory + DIR_SEP + virtual_name;
         const bool is_dir = FileUtil::IsDirectory(physical_name);
         if (!is_dir && HasSupportedFileExtension(physical_name)) {
+			// register file if cci / zcci / 3ds / z3ds
+            if(virtual_name.ends_with(".cci") || virtual_name.ends_with(".zcci")
+			|| virtual_name.ends_with(".3ds") || virtual_name.ends_with(".z3ds")) {
+                Service::AM::getGlobalCciHandler()->RegisterCci(physical_name);
+			}
+			
             std::unique_ptr<Loader::AppLoader> loader = Loader::GetLoader(physical_name);
             if (!loader) {
                 return true;
@@ -70,23 +78,7 @@ void GameListWorker::AddFstEntriesToGameList(const std::string& dir_path, unsign
             loader->ReadExtdataId(extdata_id);
 
             std::vector<u8> smdh;
-            // Look for an update icon if available
-            if (!(program_id & ~0x00040000FFFFFFFF)) {
-                std::string update_path = Service::AM::GetTitleContentPath(
-                    Service::FS::MediaType::SDMC, program_id | 0x0000000E00000000);
-                if (FileUtil::Exists(update_path)) {
-                    std::unique_ptr<Loader::AppLoader> update_loader =
-                        Loader::GetLoader(update_path);
-                    if (update_loader) {
-                        update_loader->ReadIcon(smdh);
-                    }
-                }
-            }
-
-            if (!Loader::IsValidSMDH(smdh)) {
-                // Read the original smdh if there is no valid update smdh
-                loader->ReadIcon(smdh);
-            }
+            loader->ReadIcon(smdh, true);
 
             const auto system_title = ((program_id >> 32) & 0xFFFFFFFF) == 0x00040010;
             if (Loader::IsValidSMDH(smdh)) {
@@ -117,8 +109,9 @@ void GameListWorker::AddFstEntriesToGameList(const std::string& dir_path, unsign
                                          loader->GetFileType() == Loader::FileType::CCI),
                     new GameListItemCompat(compatibility),
                     new GameListItemRegion(smdh),
-                    new GameListItem(QString::fromStdString(Loader::GetFileTypeString(
-                        loader->GetFileType(), loader->IsFileCompressed()))),
+                    new GameListItem(QString::fromStdString(
+                        Loader::GetFileTypeString(loader->GetFileType(), loader->IsFileCompressed(),
+                                                  loader->IsFileBundle()))),
                     new GameListItemSize(FileUtil::GetSize(physical_name)),
                     new GameListItemPlayTime(play_time_manager.GetPlayTime(program_id)),
                 },
@@ -127,6 +120,74 @@ void GameListWorker::AddFstEntriesToGameList(const std::string& dir_path, unsign
         } else if (is_dir && recursion > 0) {
             watch_list.append(QString::fromStdString(physical_name));
             AddFstEntriesToGameList(physical_name, recursion - 1, parent_dir, media_type);
+        } else {
+            // register file if cia / zcia
+            if(virtual_name.ends_with(".cia") || virtual_name.ends_with(".zcia")) {
+                Service::AM::getGlobalCiaHandler()->RegisterBundle(physical_name);
+
+				std::unique_ptr<Loader::AppLoader> loader = Loader::GetLoader(physical_name);
+				if (!loader) {
+					return true;
+				}
+
+				bool executable = false;
+				const auto res = loader->IsExecutable(executable);
+				if (!executable && res != Loader::ResultStatus::ErrorEncrypted) {
+					return true;
+				}
+
+				u64 program_id = 0;
+				loader->ReadProgramId(program_id);
+				
+				u32 tid_high = static_cast<u32>(program_id >> 32);
+				if(tid_high == 0x0004000E || tid_high == 0x0004008C					// skip updates and dlcs
+				|| tid_high == 0x00040030 || tid_high == 0x00040130 || tid_high == 0x00040138) {	// skip system applets, modules and firmwares
+					return true;
+				}
+
+				u64 extdata_id = 0;
+				loader->ReadExtdataId(extdata_id);
+
+				std::vector<u8> smdh;
+				loader->ReadIcon(smdh, true);
+
+				const auto system_title = ((program_id >> 32) & 0xFFFFFFFF) == 0x00040010;
+				if (Loader::IsValidSMDH(smdh)) {
+					if (system_title) {
+						auto smdh_struct = reinterpret_cast<Loader::SMDH*>(smdh.data());
+						if (!smdh_struct->flags.visible) {
+							// Skip system titles without the visible flag.
+							return true;
+						}
+					}
+				} else if (UISettings::values.game_list_hide_no_icon || system_title) {
+					// Skip this invalid entry
+					return true;
+				}
+
+				auto it = FindMatchingCompatibilityEntry(compatibility_list, program_id);
+
+				// The game list uses this as compatibility number for untested games
+				QString compatibility(QStringLiteral("99"));
+				if (it != compatibility_list.end())
+					compatibility = it->second.first;
+
+				emit EntryReady(
+					{
+						new GameListItemPath(QString::fromStdString(physical_name), smdh, program_id,
+											 extdata_id, media_type,
+											 res == Loader::ResultStatus::ErrorEncrypted,
+											 loader->GetFileType() == Loader::FileType::CCI),
+						new GameListItemCompat(compatibility),
+						new GameListItemRegion(smdh),
+						new GameListItem(QString::fromStdString(
+							Loader::GetFileTypeString(loader->GetFileType(), loader->IsFileCompressed(),
+													  loader->IsFileBundle()))),
+						new GameListItemSize(FileUtil::GetSize(physical_name)),
+						new GameListItemPlayTime(play_time_manager.GetPlayTime(program_id)),
+					},
+					parent_dir);
+            }
         }
 
         return true;

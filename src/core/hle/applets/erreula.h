@@ -1,8 +1,6 @@
-//FILE MODIFIED BY AzaharPlus APRIL 2025
-
-// Copyright 2016 Citra Emulator Project
+// Copyright 2016-2025 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 #pragma once
 
@@ -56,8 +54,7 @@ private:
     std::shared_ptr<Kernel::SharedMemory> framebuffer_memory;
 
     /// Parameter received by the applet on start.
-//    ErrEulaParam param{};
-    std::vector<u8> startup_param;
+    ErrEulaParam param{};
 };
 
 } // namespace HLE::Applets

@@ -1,6 +1,6 @@
-// Copyright Citra Emulator Project / Azahar Emulator Project
+// Copyright 2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 #include "dlp_clt_base.h"
 
@@ -830,7 +830,7 @@ bool DLP_Clt_Base::NeedsContentDownload(Network::MacAddress mac_addr) {
     }
     auto tinfo = scanned_title_info[GetCachedTitleInfoIdx(mac_addr)].first;
     u64 title_id = DLP_CHILD_TID_HIGH | (tinfo.unique_id << 8);
-    return !FileUtil::Exists(AM::GetTitleContentPath(FS::MediaType::NAND, title_id));
+    return !FileUtil::Exists(AM::GetTitleContentPath(FS::MediaType::NAND, title_id, 0, false, false));
 }
 
 // DLP Fragments contain encrypted CIA content by design.

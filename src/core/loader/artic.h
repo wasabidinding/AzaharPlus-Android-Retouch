@@ -1,8 +1,6 @@
-//FILE MODIFIED BY AzaharPlus APRIL 2025
-
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2024-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #pragma once
 
@@ -28,23 +26,6 @@ public:
     Apploader_Artic(Core::System& system_, const std::string& server_addr, u16 server_port,
                     ArticInitMode init_mode);
 
-    Apploader_Artic(Core::System& system_, const std::string& server_addr, u16 server_port)
-        : AppLoader(system_, FileUtil::IOFile()) {
-        client = std::make_shared<Network::ArticBase::Client>(server_addr, server_port);
-        client->SetCommunicationErrorCallback([&system_](const std::string& msg) {
-            system_.SetStatus(Core::System::ResultStatus::ErrorArticDisconnected,
-                              msg.empty() ? nullptr : msg.c_str());
-        });
-        client->SetArticReportTrafficCallback(
-            [&system_](u32 bytes) { system_.ReportArticTraffic(bytes); });
-        client->SetReportArticEventCallback([&system_](u64 event) {
-            Core::PerfStats::PerfArticEventBits ev =
-                static_cast<Core::PerfStats::PerfArticEventBits>(event & 0xFFFFFFFF);
-            bool set = (event > 32) != 0;
-            system_.ReportPerfArticEvent(ev, set);
-        });
-    }
-
     ~Apploader_Artic() override;
 
     /**
@@ -52,7 +33,7 @@ public:
      * @param file FileUtil::IOFile open file
      * @return FileType found, or FileType::Error if this loader doesn't know it
      */
-    static FileType IdentifyType(FileUtil::IOFile* file);
+    static FileType IdentifyType(FileUtil::IOFileBase* file);
 
     FileType GetFileType() override {
         return IdentifyType(file.get());
@@ -81,7 +62,7 @@ public:
 
     ResultStatus ReadCode(std::vector<u8>& buffer) override;
 
-    ResultStatus ReadIcon(std::vector<u8>& buffer) override;
+    ResultStatus ReadIcon(std::vector<u8>& buffer, bool prefer_update_icon) override;
 
     ResultStatus ReadBanner(std::vector<u8>& buffer) override;
 
@@ -99,7 +80,7 @@ public:
 
     ResultStatus DumpUpdateRomFS(const std::string& target_path) override;
 
-    ResultStatus ReadTitle(std::string& title) override;
+    ResultStatus ReadTitle(std::string& title, bool prefer_update_icon) override;
 
     bool SupportsSaveStates() override {
         return false;
@@ -114,7 +95,7 @@ public:
     }
 
 private:
-    static constexpr u32 SETUP_TOOL_VERSION = 1;
+    static constexpr u32 SETUP_TOOL_VERSION = 2;
     /**
      * Loads .code section into memory for booting
      * @param process The newly created process

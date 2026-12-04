@@ -1,26 +1,30 @@
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 package org.citra.citra_emu.ui.main
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup.MarginLayoutParams
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -47,12 +51,14 @@ import org.citra.citra_emu.NativeLibrary
 import org.citra.citra_emu.R
 import org.citra.citra_emu.contracts.OpenFileResultContract
 import org.citra.citra_emu.databinding.ActivityMainBinding
+import org.citra.citra_emu.dialogs.NetPlayDialog
+import org.citra.citra_emu.features.input.GamepadHelper
 import org.citra.citra_emu.features.settings.model.BooleanSetting
-import org.citra.citra_emu.features.settings.model.Settings
-import org.citra.citra_emu.features.settings.model.SettingsViewModel
+import org.citra.citra_emu.features.settings.model.CitraSettings
 import org.citra.citra_emu.features.settings.ui.SettingsActivity
 import org.citra.citra_emu.features.settings.utils.SettingsFile
 import org.citra.citra_emu.fragments.GrantMissingFilesystemPermissionFragment
+import org.citra.citra_emu.fragments.GrantMissingLanPermissionFragment
 import org.citra.citra_emu.fragments.SelectUserDirectoryDialogFragment
 import org.citra.citra_emu.fragments.UpdateUserDirectoryDialogFragment
 import org.citra.citra_emu.utils.BuildUtil
@@ -61,21 +67,23 @@ import org.citra.citra_emu.utils.CitraDirectoryHelper
 import org.citra.citra_emu.utils.CitraDirectoryUtils
 import org.citra.citra_emu.utils.DirectoryInitialization
 import org.citra.citra_emu.utils.FileBrowserHelper
+import org.citra.citra_emu.utils.FileUtil
 import org.citra.citra_emu.utils.InsetsHelper
 import org.citra.citra_emu.utils.LastPlayedGameManager
-import org.citra.citra_emu.utils.RefreshRateUtil
 import org.citra.citra_emu.utils.PermissionsHandler
+import org.citra.citra_emu.utils.RefreshRateUtil
 import org.citra.citra_emu.utils.ThemeUtil
 import org.citra.citra_emu.viewmodel.GamesViewModel
 import org.citra.citra_emu.viewmodel.HomeViewModel
 import org.citra.citra_emu.utils.ShortcutHelper
 
-class MainActivity : AppCompatActivity(), ThemeProvider {
+class MainActivity :
+    AppCompatActivity(),
+    ThemeProvider {
     private lateinit var binding: ActivityMainBinding
 
     private val homeViewModel: HomeViewModel by viewModels()
     private val gamesViewModel: GamesViewModel by viewModels()
-    private val settingsViewModel: SettingsViewModel by viewModels()
 
     override var themeId: Int = 0
 
@@ -90,20 +98,23 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
         CitraDirectoryUtils.attemptAutomaticUpdateDirectory()
         splashScreen.setKeepOnScreenCondition {
             !DirectoryInitialization.areCitraDirectoriesReady() &&
-                    PermissionsHandler.hasWriteAccess(this) &&
-                    !CitraDirectoryUtils.needToUpdateManually()
+                PermissionsHandler.hasWriteAccess(this) &&
+                !CitraDirectoryUtils.needToUpdateManually()
         }
-
 
         if (PermissionsHandler.hasWriteAccess(applicationContext) &&
             DirectoryInitialization.areCitraDirectoriesReady() &&
-            !CitraDirectoryUtils.needToUpdateManually()) {
-            settingsViewModel.settings.loadSettings()
+            !CitraDirectoryUtils.needToUpdateManually()
+        ) {
+            // load the global settings from the config file at program launch
+            SettingsFile.loadGlobalSettings(CitraSettings.activeSettings)
+            GamepadHelper.migrateGamepadSharedPrefsToActiveSettings()
         }
 
-        ThemeUtil.ThemeChangeListener(this)
+        ThemeUtil.themeChangeListener(this)
         ThemeUtil.setTheme(this)
         super.onCreate(savedInstanceState)
+        NativeLibrary.initMultiplayer()
 
         maybeAutoResumeLastGame(savedInstanceState)
 
@@ -113,10 +124,14 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
 
-        window.statusBarColor =
-            ContextCompat.getColor(applicationContext, android.R.color.transparent)
-        window.navigationBarColor =
-            ContextCompat.getColor(applicationContext, android.R.color.transparent)
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            // ^- These are set to transparent automatically on Vanilla Ice Cream and up.
+            window.statusBarColor =
+                ContextCompat.getColor(applicationContext, android.R.color.transparent)
+            window.navigationBarColor =
+                ContextCompat.getColor(applicationContext, android.R.color.transparent)
+        }
 
         binding.statusBarShade.setBackgroundColor(
             ThemeUtil.getColorWithOpacity(
@@ -157,10 +172,13 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
 
                     gamesViewModel.setShouldScrollToTop(true)
                 }
+
                 R.id.searchFragment -> gamesViewModel.setSearchFocused(true)
+
                 R.id.homeSettingsFragment -> SettingsActivity.launch(
                     this,
                     SettingsFile.FILE_NAME_CONFIG,
+                    "",
                     ""
                 )
             }
@@ -205,6 +223,7 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
         }
 
         setInsets()
+        NativeLibrary.importQueuedZipPass()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -223,7 +242,13 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
     }
 
     override fun onDestroy() {
+        NetPlayDialog.stopWifiDirect()
         super.onDestroy()
+    }
+
+    fun displayMultiplayerDialog() {
+        val dialog = NetPlayDialog(this)
+        dialog.show()
     }
 
     override fun setTheme(resId: Int) {
@@ -233,7 +258,7 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
 
     private fun checkUserPermissions() {
         val firstTimeSetup = PreferenceManager.getDefaultSharedPreferences(applicationContext)
-            .getBoolean(Settings.PREF_FIRST_APP_LAUNCH, true)
+            .getBoolean(CitraSettings.PREF_FIRST_APP_LAUNCH, true)
 
         if (firstTimeSetup) {
             return
@@ -244,7 +269,11 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
                 GrantMissingFilesystemPermissionFragment.newInstance()
                     .show(supportFragmentManager, GrantMissingFilesystemPermissionFragment.TAG)
 
-            if (supportFragmentManager.findFragmentByTag(GrantMissingFilesystemPermissionFragment.TAG) == null) {
+            if (supportFragmentManager.findFragmentByTag(
+                    GrantMissingFilesystemPermissionFragment.TAG
+                ) ==
+                null
+            ) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     if (!Environment.isExternalStorageManager()) {
                         requestMissingFilesystemPermission()
@@ -271,15 +300,34 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
             return
         } else if (CitraDirectoryUtils.needToUpdateManually()) {
             UpdateUserDirectoryDialogFragment.newInstance(this)
-                .show(supportFragmentManager,UpdateUserDirectoryDialogFragment.TAG)
+                .show(supportFragmentManager, UpdateUserDirectoryDialogFragment.TAG)
             return
         }
 
         if (!BuildUtil.isGooglePlayBuild) {
-            if (supportFragmentManager.findFragmentByTag(SelectUserDirectoryDialogFragment.TAG) == null) {
+            if (supportFragmentManager.findFragmentByTag(SelectUserDirectoryDialogFragment.TAG) ==
+                null
+            ) {
                 if (NativeLibrary.getUserDirectory() == "") {
                     SelectUserDirectoryDialogFragment.newInstance(this)
                         .show(supportFragmentManager, SelectUserDirectoryDialogFragment.TAG)
+                }
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
+            if (supportFragmentManager.findFragmentByTag(GrantMissingLanPermissionFragment.TAG) ==
+                null
+            ) {
+                fun requestMissingLanPermission() = GrantMissingLanPermissionFragment.newInstance()
+                    .show(supportFragmentManager, GrantMissingLanPermissionFragment.TAG)
+
+                if (ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.ACCESS_LOCAL_NETWORK
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestMissingLanPermission()
                 }
             }
         }
@@ -288,11 +336,13 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
     fun finishSetup(navController: NavController) {
         navController.navigate(R.id.action_firstTimeSetupFragment_to_gamesFragment)
         (binding.navigationView as NavigationBarView).setupWithNavController(navController)
+        SettingsFile.loadGlobalSettings(CitraSettings.activeSettings)
+        GamepadHelper.migrateGamepadSharedPrefsToActiveSettings()
     }
 
     private fun setUpNavigation(savedInstanceState: Bundle?, navController: NavController) {
         val firstTimeSetup = PreferenceManager.getDefaultSharedPreferences(applicationContext)
-            .getBoolean(Settings.PREF_FIRST_APP_LAUNCH, true)
+            .getBoolean(CitraSettings.PREF_FIRST_APP_LAUNCH, true)
 
         if (firstTimeSetup && !homeViewModel.navigatedToSetup) {
             homeViewModel.setupCurrentPage = savedInstanceState?.getInt(KEY_SETUP_CURRENT_PAGE) ?: 0
@@ -325,8 +375,8 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
                         binding.navigationView.height.toFloat() * 2
                     translationY(0f)
                 } else {
-                    if (ViewCompat.getLayoutDirection(binding.navigationView) ==
-                        ViewCompat.LAYOUT_DIRECTION_LTR
+                    if (binding.navigationView.layoutDirection ==
+                        View.LAYOUT_DIRECTION_LTR
                     ) {
                         binding.navigationView.translationX =
                             binding.navigationView.width.toFloat() * -2
@@ -344,8 +394,8 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
                 if (smallLayout) {
                     translationY(binding.navigationView.height.toFloat() * 2)
                 } else {
-                    if (ViewCompat.getLayoutDirection(binding.navigationView) ==
-                        ViewCompat.LAYOUT_DIRECTION_LTR
+                    if (binding.navigationView.layoutDirection ==
+                        View.LAYOUT_DIRECTION_LTR
                     ) {
                         translationX(binding.navigationView.width.toFloat() * -2)
                     } else {
@@ -370,7 +420,7 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
         }
 
         val prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
-        val firstTimeSetup = prefs.getBoolean(Settings.PREF_FIRST_APP_LAUNCH, true)
+        val firstTimeSetup = prefs.getBoolean(CitraSettings.PREF_FIRST_APP_LAUNCH, true)
         if (firstTimeSetup) {
             return false
         }
@@ -387,7 +437,7 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
             return false
         }
 
-        if (!BooleanSetting.AUTO_RESUME_LAST_GAME.boolean) {
+        if (!CitraSettings.activeSettings.get(BooleanSetting.AUTO_RESUME_LAST_GAME)) {
             return false
         }
 
@@ -434,28 +484,29 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
         }.start()
     }
 
-    private fun setInsets() =
-        ViewCompat.setOnApplyWindowInsetsListener(
-            binding.root
-        ) { _: View, windowInsets: WindowInsetsCompat ->
-            val insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val mlpStatusShade = binding.statusBarShade.layoutParams as MarginLayoutParams
-            mlpStatusShade.height = insets.top
-            binding.statusBarShade.layoutParams = mlpStatusShade
+    private fun setInsets() = ViewCompat.setOnApplyWindowInsetsListener(
+        binding.root
+    ) { _: View, windowInsets: WindowInsetsCompat ->
+        val insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+        val mlpStatusShade = binding.statusBarShade.layoutParams as MarginLayoutParams
+        mlpStatusShade.height = insets.top
+        binding.statusBarShade.layoutParams = mlpStatusShade
 
-            // The only situation where we care to have a nav bar shade is when it's at the bottom
-            // of the screen where scrolling list elements can go behind it.
-            val mlpNavShade = binding.navigationBarShade.layoutParams as MarginLayoutParams
-            mlpNavShade.height = insets.bottom
-            binding.navigationBarShade.layoutParams = mlpNavShade
+        // The only situation where we care to have a nav bar shade is when it's at the bottom
+        // of the screen where scrolling list elements can go behind it.
+        val mlpNavShade = binding.navigationBarShade.layoutParams as MarginLayoutParams
+        mlpNavShade.height = insets.bottom
+        binding.navigationBarShade.layoutParams = mlpNavShade
 
-            windowInsets
-        }
+        windowInsets
+    }
 
     private fun createOpenCitraDirectoryLauncher(
         permissionsLost: Boolean
     ): ActivityResultLauncher<Uri?> {
-        return registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { result: Uri? ->
+        return registerForActivityResult(
+            ActivityResultContracts.OpenDocumentTree()
+        ) { result: Uri? ->
             if (result == null) {
                 return@registerForActivityResult
             }
@@ -479,6 +530,119 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
     val openCitraDirectory = createOpenCitraDirectoryLauncher(permissionsLost = false)
     val openCitraDirectoryLostPermission = createOpenCitraDirectoryLauncher(permissionsLost = true)
 
+    class OpenZipContract : ActivityResultContract<Boolean?, Intent?>() {
+        override fun createIntent(context: Context, input: Boolean?): Intent {
+            return Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .setType("application/zip")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, input)
+        }
+
+        override fun parseResult(resultCode: Int, intent: Intent?): Intent? = intent
+    }
+
+    class SaveZipContract : ActivityResultContract<String, Intent?>() {
+        override fun createIntent(context: Context, input: String): Intent {
+            return Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .setType("application/zip")
+                .putExtra(Intent.EXTRA_TITLE, input)
+        }
+
+        override fun parseResult(resultCode: Int, intent: Intent?): Intent? = intent
+    }
+
+    val zipPassExporter = registerForActivityResult(
+        SaveZipContract()
+    ) { result: Intent? ->
+        if (result == null) {
+            return@registerForActivityResult
+        }
+
+        val uri = result.data ?: return@registerForActivityResult
+
+        Log.e("ZipPass", "Export file $uri")
+
+        FileUtil.deleteDocument(uri.toString())
+        var nativePath = NativeLibrary.getNativePath(uri)
+
+        if(!nativePath.endsWith(".pass.zip")){
+            if(nativePath.endsWith(".zip")){
+                nativePath = "${nativePath.dropLast(4)}.pass.zip"
+            } else if(nativePath.endsWith(".pass")){
+                nativePath = "$nativePath.zip"
+            } else {
+                nativePath = "$nativePath.pass.zip"
+            }
+        }
+
+        runCatching {
+            NativeLibrary.deleteDocument("!$nativePath")
+        }
+
+        val ret = NativeLibrary.exportZipPass(nativePath)
+
+        if(ret < 0){
+            Toast.makeText(applicationContext, R.string.zippass_export_failed, Toast.LENGTH_LONG)
+                .show()
+        }else if(ret == 0){
+            Toast.makeText(applicationContext, R.string.zippass_export_nothing, Toast.LENGTH_LONG)
+                .show()
+        }else{
+            Toast.makeText(applicationContext, R.string.zippass_export_successful, Toast.LENGTH_LONG)
+                .show()
+        }
+    }
+
+    val zipPassImporter = registerForActivityResult(
+        OpenZipContract()
+    ) { result: Intent? ->
+        if (result == null) {
+            return@registerForActivityResult
+        }
+
+        val selectedFiles =
+            FileBrowserHelper.getSelectedFiles(result, applicationContext, listOf(".pass.zip"))
+        if (selectedFiles == null) {
+            Toast.makeText(applicationContext, R.string.zippass_file_not_found, Toast.LENGTH_LONG)
+                .show()
+            return@registerForActivityResult
+        }
+
+        var ret = 0;
+        var err = 0
+
+        for(file in selectedFiles){
+            Log.e("ZipPass", "import file $file")
+
+            val nativePath = NativeLibrary.getNativePath(file.toUri())
+            val res = NativeLibrary.importZipPass(nativePath)
+
+            if(res < -1){
+                when (res){
+                    -2 -> Toast.makeText(applicationContext, "Missing System Files", Toast.LENGTH_LONG).show()
+                    -3 -> Toast.makeText(applicationContext, "Missing LLE Modules", Toast.LENGTH_LONG).show()
+                    else -> Toast.makeText(applicationContext, "ZipPass Unknown Error", Toast.LENGTH_LONG).show()
+                }
+                return@registerForActivityResult
+            }
+
+            if(res > 0) ret++
+            if(res < 0) err++
+        }
+
+        if(err > 0 && ret == 0) ret = -1
+
+        if(ret < 0){
+            Toast.makeText(applicationContext, R.string.zippass_import_failed, Toast.LENGTH_LONG)
+                .show()
+        }else if(ret == 0){
+            Toast.makeText(applicationContext, R.string.zippass_import_nothing, Toast.LENGTH_LONG)
+                .show()
+        }else{
+            Toast.makeText(applicationContext, R.string.zippass_import_successful, Toast.LENGTH_LONG)
+                .show()
+        }
+    }
+
     val ciaFileInstaller = registerForActivityResult(
         OpenFileResultContract()
     ) { result: Intent? ->
@@ -496,7 +660,8 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
 
         val workManager = WorkManager.getInstance(applicationContext)
         workManager.enqueueUniqueWork(
-            "installCiaWork", ExistingWorkPolicy.APPEND_OR_REPLACE,
+            "installCiaWork",
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
             OneTimeWorkRequest.Builder(CiaInstallWorker::class.java)
                 .setInputData(
                     Data.Builder().putStringArray("CIA_FILES", selectedFiles)
@@ -508,7 +673,7 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
     }
 
     val setupOpenCitraDirectory = registerForActivityResult(
-        ActivityResultContracts.OpenDocumentTree(),
+        ActivityResultContracts.OpenDocumentTree()
     ) { result: Uri? ->
         homeViewModel.selectedCitraDirectory = result
     }

@@ -1,6 +1,6 @@
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2017-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include <cstring>
 #include <map>
@@ -14,6 +14,7 @@
 #include "core/loader/smdh.h"
 #include "jni/android_common/android_common.h"
 #include "jni/id_cache.h"
+#include "core/hle/service/cecd/cecd.h"
 
 namespace {
 
@@ -50,34 +51,13 @@ GameInfoData* GetNewGameInfoData(const std::string& path) {
 
     std::vector<u8> smdh = [program_id, &loader, &is_encrypted]() -> std::vector<u8> {
         std::vector<u8> original_smdh;
-        auto result = loader->ReadIcon(original_smdh);
+        auto result = loader->ReadIcon(original_smdh, true);
         if (result != Loader::ResultStatus::Success) {
             is_encrypted = result == Loader::ResultStatus::ErrorEncrypted;
             return {};
         }
 
-        if (program_id < 0x00040000'00000000 || program_id > 0x00040000'FFFFFFFF)
-            return original_smdh;
-
-        u64 update_tid = (program_id & 0xFFFFFFFFULL) | UPDATE_TID_HIGH;
-        std::string update_path =
-            Service::AM::GetTitleContentPath(Service::FS::MediaType::SDMC, update_tid);
-
-        if (!FileUtil::Exists(update_path))
-            return original_smdh;
-
-        std::unique_ptr<Loader::AppLoader> update_loader = Loader::GetLoader(update_path);
-
-        if (!update_loader)
-            return original_smdh;
-
-        std::vector<u8> update_smdh;
-        result = update_loader->ReadIcon(update_smdh);
-        if (result != Loader::ResultStatus::Success) {
-            is_encrypted = result == Loader::ResultStatus::ErrorEncrypted;
-            return original_smdh;
-        }
-        return update_smdh;
+        return original_smdh;
     }();
 
     GameInfoData* gid = new GameInfoData();
@@ -89,7 +69,8 @@ GameInfoData* GetNewGameInfoData(const std::string& path) {
     gid->loaded = true;
     gid->is_encrypted = is_encrypted;
     gid->title_id = program_id;
-    gid->file_type = Loader::GetFileTypeString(loader->GetFileType(), loader->IsFileCompressed());
+    gid->file_type = Loader::GetFileTypeString(loader->GetFileType(), loader->IsFileCompressed(),
+                                               loader->IsFileBundle());
     gid->is_insertable = loader->GetFileType() == Loader::FileType::CCI;
 
     return gid;
@@ -123,6 +104,46 @@ JNIEXPORT void JNICALL Java_org_citra_citra_1emu_model_GameInfo_finalize(JNIEnv*
     delete GetPointer(env, obj);
 }
 
+static int getNumExtMessages(std::string cecId)
+{
+	const std::string ext_inbox_path{fmt::format("{}/zippass/inboxes/{}/", 
+				FileUtil::GetUserPath(FileUtil::UserPath::UserDir),
+				cecId)};
+	
+	FileUtil::FSTEntry data_dir;
+	std::vector<FileUtil::FSTEntry> files;
+	FileUtil::ScanDirectoryTree(ext_inbox_path, data_dir, 2048);
+	FileUtil::GetAllFilesFromNestedEntries(data_dir, files);
+	
+	return files.size();
+}
+
+static int getNumMessages(std::string cecId)
+{
+    std::string inboxPath = FileUtil::GetUserPath(FileUtil::UserPath::NANDDir)
+                            + "/data/00000000000000000000000000000000/sysdata/00010026/00000000/CEC/"
+                            + cecId + "/InBox___";
+
+    if (!FileUtil::IsDirectory(inboxPath))
+    {
+        return 0;
+    }
+
+    std::string boxInfoPath = inboxPath + "/BoxInfo_____";
+
+    if (!FileUtil::Exists(boxInfoPath))
+    {
+        return 0;
+    }
+
+    struct Service::CECD::Module::CecBoxInfoHeader boxInfo;
+    FileUtil::IOFile bfile(boxInfoPath, "rb");
+    bfile.ReadBytes(&boxInfo, sizeof(Service::CECD::Module::CecBoxInfoHeader));
+    bfile.Close();
+
+    return boxInfo.message_num;
+}
+
 jstring Java_org_citra_citra_1emu_model_GameInfo_getTitle(JNIEnv* env, jobject obj) {
     Loader::SMDH* smdh = &GetPointer(env, obj)->smdh;
     if (!smdh->IsValid()) {
@@ -135,7 +156,21 @@ jstring Java_org_citra_citra_1emu_model_GameInfo_getTitle(JNIEnv* env, jobject o
     std::u16string title{reinterpret_cast<char16_t*>(
         smdh->titles[static_cast<std::size_t>(language)].long_title.data())};
 
-    return ToJString(env, Common::UTF16ToUTF8(title).data());
+    std::string streetpassPrefix = "";
+    std::string cecId = FileUtil::getCecId(fmt::format("{:016X}", GetPointer(env, obj)->title_id));
+
+    if(cecId.length() == 8){
+		int n = getNumMessages(cecId);
+		int ext = getNumExtMessages(cecId);
+		
+		if(n > 0)
+			streetpassPrefix = "[ " + std::to_string(n) + " ]  ";
+		
+		if(ext > 0)
+			streetpassPrefix = "[ " + std::to_string(n) + " + " + std::to_string(ext) + " ]  ";
+    }
+
+    return ToJString(env, (streetpassPrefix + Common::UTF16ToUTF8(title)).data());
 }
 
 jstring Java_org_citra_citra_1emu_model_GameInfo_getCompany(JNIEnv* env, jobject obj) {
@@ -185,7 +220,7 @@ jstring Java_org_citra_citra_1emu_model_GameInfo_getRegions(JNIEnv* env, jobject
         return ToJString(env, "Region free");
     }
 
-    const std::string separator = ", ";
+    const std::string separator = "|";
     std::string result = regions_map.at(regions.front());
     for (auto region = ++regions.begin(); region != regions.end(); ++region) {
         result += separator + regions_map.at(*region);

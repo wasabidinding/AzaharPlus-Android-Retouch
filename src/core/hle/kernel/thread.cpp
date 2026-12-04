@@ -1,6 +1,6 @@
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2014-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include <algorithm>
 #include <climits>
@@ -17,6 +17,9 @@
 #include "core/arm/arm_interface.h"
 #include "core/arm/skyeye_common/armstate.h"
 #include "core/core.h"
+#ifdef ENABLE_GDBSTUB
+#include "core/gdbstub/gdbstub.h"
+#endif
 #include "core/hle/kernel/errors.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/mutex.h"
@@ -77,6 +80,7 @@ void Thread::serialize(Archive& ar, const unsigned int file_version) {
         }
     }
     ar & wakeup_callback;
+    ar & unschedule_mode;
 }
 SERIALIZE_IMPL(Thread)
 
@@ -133,6 +137,37 @@ void Thread::Stop() {
         process->tls_slots[tls_page].reset(tls_slot);
         process->resource_limit->Release(ResourceLimitType::Thread, 1);
     }
+
+#ifdef ENABLE_GDBSTUB
+    GDBStub::OnThreadExit(thread_id);
+#endif
+}
+
+const char* GetThreadStatusName(ThreadStatus status) {
+    switch (status) {
+    case ThreadStatus::Running:
+        return "Running";
+    case ThreadStatus::Ready:
+        return "Ready";
+    case ThreadStatus::WaitArb:
+        return "WaitArb";
+    case ThreadStatus::WaitSleep:
+        return "WaitSleep";
+    case ThreadStatus::WaitIPC:
+        return "WaitIPC";
+    case ThreadStatus::WaitSynchAny:
+        return "WaitSynchAny";
+    case ThreadStatus::WaitSynchAll:
+        return "WaitSynchAll";
+    case ThreadStatus::WaitHleEvent:
+        return "WaitHleEvent";
+    case ThreadStatus::Dormant:
+        return "Dormant";
+    case ThreadStatus::Dead:
+        return "Dead";
+    default:
+        return "Unknown";
+    }
 }
 
 void ThreadManager::SwitchContext(Thread* new_thread) {
@@ -140,6 +175,14 @@ void ThreadManager::SwitchContext(Thread* new_thread) {
     std::shared_ptr<Process> previous_process = nullptr;
 
     Core::Timing& timing = kernel.timing;
+
+    // On real ARM11 a thread context switch (exception entry/return) clears the CPU's local
+    // exclusive monitor, so a LDREX reservation never survives a reschedule. The HLE switch
+    // replaces that exception path, so we must clear the reservation explicitly. Without this,
+    // a thread preempted between LDREX and STREX can have its STREX spuriously succeed (or a
+    // stale reservation corrupt another thread's atomic), breaking guest LightLocks/mutexes and
+    // desyncing multi-threaded scheduling.
+    cpu->ClearExclusiveState();
 
     // Save context for previous thread
     if (previous_thread) {
@@ -157,8 +200,17 @@ void ThreadManager::SwitchContext(Thread* new_thread) {
 
     // Load context of new thread
     if (new_thread) {
-        ASSERT_MSG(new_thread->status == ThreadStatus::Ready,
-                   "Thread must be ready to become running.");
+        if (new_thread->status == ThreadStatus::Running) {
+            // PopNextReadyThread can return the current running thread
+            // when no better thread is available. We can just continue.
+        } else if (new_thread->status != ThreadStatus::Ready) {
+            // Thread changed status due to a race condition (e.g. network callback).
+            // Put it back in the ready queue so it's not lost, then skip this switch
+            LOG_WARNING(Kernel, "Thread {} status changed to {} during scheduling, re-enqueueing.",
+                        new_thread->GetObjectId(), GetThreadStatusName(new_thread->status));
+            ready_queue.push_back(new_thread->current_priority, new_thread);
+            return;
+        }
 
         // Cancel any outstanding wakeup events for this thread
         timing.UnscheduleEvent(ThreadWakeupEventType, new_thread->thread_id);
@@ -191,7 +243,7 @@ Thread* ThreadManager::PopNextReadyThread() {
         u32 next_priority{};
         next = nullptr;
 
-        if (thread && thread->status == ThreadStatus::Running) {
+        if (thread && thread->status == ThreadStatus::Running && thread->CanSchedule()) {
             do {
                 // We have to do better than the current thread.
                 // This call returns null when that's not possible.
@@ -201,18 +253,18 @@ Thread* ThreadManager::PopNextReadyThread() {
                     // Otherwise just keep going with the current thread
                     next = thread;
                     break;
-                } else if (!next->can_schedule) {
+                } else if (!next->CanSchedule()) {
                     skipped.push_back({next_priority, next});
                 }
 
-            } while (!next->can_schedule);
+            } while (!next->CanSchedule());
         } else {
             do {
                 std::tie(next_priority, next) = ready_queue.pop_first();
-                if (next && !next->can_schedule) {
+                if (next && !next->CanSchedule()) {
                     skipped.push_back({next_priority, next});
                 }
-            } while (next && !next->can_schedule);
+            } while (next && !next->CanSchedule());
         }
 
         for (auto it = skipped.rbegin(); it != skipped.rend(); it++) {
@@ -537,6 +589,22 @@ VAddr Thread::GetCommandBufferAddress() const {
     return GetTLSAddress() + command_header_offset;
 }
 
+bool Thread::SetUnscheduleMode(UnscheduleMode mode) {
+    UnscheduleMode old = unschedule_mode;
+
+    unschedule_mode |= mode;
+
+    return unschedule_mode != old;
+}
+
+bool Thread::ClearUnscheduleMode(UnscheduleMode mode) {
+    UnscheduleMode old = unschedule_mode;
+
+    unschedule_mode &= ~mode;
+
+    return unschedule_mode != old;
+}
+
 CpuLimiter::~CpuLimiter() {}
 
 CpuLimiterMulti::CpuLimiterMulti(Kernel::KernelSystem& _kernel) : kernel(_kernel) {}
@@ -575,9 +643,14 @@ void CpuLimiterMulti::UpdateAppCpuLimit() {
         return;
     }
 
-    app_cpu_time = static_cast<u32>(kernel.ResourceLimit()
-                                        .GetForCategory(Kernel::ResourceLimitCategory::Application)
-                                        ->GetCurrentValue(Kernel::ResourceLimitType::CpuTime));
+    const s32 new_cpu_time = kernel.ResourceLimit()
+                                 .GetForCategory(Kernel::ResourceLimitCategory::Application)
+                                 ->GetCurrentValue(Kernel::ResourceLimitType::CpuTime);
+    if (new_cpu_time >= 90) {
+        return;
+    }
+
+    app_cpu_time = new_cpu_time;
     if (app_cpu_time == Core1CpuTime::PREEMPTION_DISABLED) {
         // No preemption, disable event
         active = false;

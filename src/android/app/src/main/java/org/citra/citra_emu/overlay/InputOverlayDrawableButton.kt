@@ -1,6 +1,6 @@
-// Copyright Citra Emulator Project / Azahar Emulator Project
+// Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 package org.citra.citra_emu.overlay
 
@@ -46,7 +46,8 @@ class InputOverlayDrawableButton(
     var trackId: Int
     var longPressTriggered: Boolean = false
 
-    private var isMotionFirstButton = false // mark the first activated button with the current motion
+    private var isMotionFirstButton = false
+    // ^- mark the first activated button with the current motion
 
     private var previousTouchX = 0
     private var previousTouchY = 0
@@ -71,7 +72,12 @@ class InputOverlayDrawableButton(
      *
      * @return true if value was changed
      */
-    fun updateStatus(event: MotionEvent, pointerIndex: Int, hasActiveButtons: Boolean, overlay: InputOverlay): Boolean {
+    fun updateStatus(
+        event: MotionEvent,
+        pointerIndex: Int,
+        hasActiveButtons: Boolean,
+        overlay: InputOverlay
+    ): Boolean {
         val buttonSliding = EmulationMenuSettings.buttonSlide
         val xPosition = event.getX(pointerIndex).toInt()
         val yPosition = event.getY(pointerIndex).toInt()
@@ -195,7 +201,11 @@ class InputOverlayDrawableButton(
     }
 
     val status: Int
-        get() = if (pressedState) NativeLibrary.ButtonState.PRESSED else NativeLibrary.ButtonState.RELEASED
+        get() = if (pressedState) {
+            NativeLibrary.ButtonState.PRESSED
+        } else {
+            NativeLibrary.ButtonState.RELEASED
+        }
     val bounds: Rect
         get() = defaultStateBitmap.bounds
 }

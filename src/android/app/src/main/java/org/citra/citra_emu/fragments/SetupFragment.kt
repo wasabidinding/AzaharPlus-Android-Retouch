@@ -1,6 +1,6 @@
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 package org.citra.citra_emu.fragments
 
@@ -36,7 +36,7 @@ import org.citra.citra_emu.NativeLibrary
 import org.citra.citra_emu.R
 import org.citra.citra_emu.adapters.SetupAdapter
 import org.citra.citra_emu.databinding.FragmentSetupBinding
-import org.citra.citra_emu.features.settings.model.Settings
+import org.citra.citra_emu.features.settings.model.CitraSettings
 import org.citra.citra_emu.model.ButtonState
 import org.citra.citra_emu.model.PageButton
 import org.citra.citra_emu.model.PageState
@@ -152,6 +152,7 @@ class SetupFragment : Fragment() {
                                         pageButtonCallback = it
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                             manageExternalStoragePermissionLauncher.launch(
+                                                @Suppress("ktlint:standard:max-line-length")
                                                 Intent(
                                                     android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                                                     Uri.fromParts(
@@ -162,7 +163,9 @@ class SetupFragment : Fragment() {
                                                 )
                                             )
                                         } else {
-                                            permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                            permissionLauncher.launch(
+                                                Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                            )
                                         }
                                     },
                                     buttonState = {
@@ -186,8 +189,38 @@ class SetupFragment : Fragment() {
                                     },
                                     isUnskippable = true,
                                     hasWarning = true,
-                                    R.string.filesystem_permission_warning,
-                                    R.string.filesystem_permission_warning_description,
+                                    R.string.missing_permissions,
+                                    R.string.filesystem_permission_warning_description
+                                )
+                            )
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
+                            add(
+                                PageButton(
+                                    R.drawable.ic_network,
+                                    R.string.lan_permission,
+                                    R.string.lan_permission_description,
+                                    buttonAction = {
+                                        pageButtonCallback = it
+                                        permissionLauncher.launch(
+                                            Manifest.permission.ACCESS_LOCAL_NETWORK
+                                        )
+                                    },
+                                    buttonState = {
+                                        if (ContextCompat.checkSelfPermission(
+                                                requireContext(),
+                                                Manifest.permission.ACCESS_LOCAL_NETWORK
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            ButtonState.BUTTON_ACTION_COMPLETE
+                                        } else {
+                                            ButtonState.BUTTON_ACTION_INCOMPLETE
+                                        }
+                                    },
+                                    isUnskippable = true,
+                                    hasWarning = true,
+                                    R.string.missing_permissions,
+                                    R.string.lan_warning_description
                                 )
                             )
                         }
@@ -195,11 +228,13 @@ class SetupFragment : Fragment() {
                             add(
                                 PageButton(
                                     R.drawable.ic_notification,
-                                    R.string.notifications,
-                                    R.string.notifications_description,
+                                    R.string.notifications_permission,
+                                    R.string.notifications_permission_description,
                                     buttonAction = {
                                         pageButtonCallback = it
-                                        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        permissionLauncher.launch(
+                                            Manifest.permission.POST_NOTIFICATIONS
+                                        )
                                     },
                                     buttonState = {
                                         if (NotificationManagerCompat.from(requireContext())
@@ -213,7 +248,7 @@ class SetupFragment : Fragment() {
                                     isUnskippable = false,
                                     hasWarning = true,
                                     R.string.notification_warning,
-                                    R.string.notification_warning_description,
+                                    R.string.notification_warning_description
                                 )
                             )
                         }
@@ -236,7 +271,7 @@ class SetupFragment : Fragment() {
                                     } else {
                                         ButtonState.BUTTON_ACTION_INCOMPLETE
                                     }
-                                },
+                                }
                             )
                         )
                         add(
@@ -258,10 +293,10 @@ class SetupFragment : Fragment() {
                                     } else {
                                         ButtonState.BUTTON_ACTION_INCOMPLETE
                                     }
-                                },
+                                }
                             )
                         )
-                    },
+                    }
                 ) {
                     var permissionsComplete =
                         // Microphone
@@ -269,14 +304,14 @@ class SetupFragment : Fragment() {
                             requireContext(),
                             Manifest.permission.RECORD_AUDIO
                         ) == PackageManager.PERMISSION_GRANTED &&
-                        // Camera
-                        ContextCompat.checkSelfPermission(
-                            requireContext(),
-                            Manifest.permission.CAMERA
-                        ) == PackageManager.PERMISSION_GRANTED &&
-                        // Notifications
-                        NotificationManagerCompat.from(requireContext())
-                            .areNotificationsEnabled()
+                            // Camera
+                            ContextCompat.checkSelfPermission(
+                                requireContext(),
+                                Manifest.permission.CAMERA
+                            ) == PackageManager.PERMISSION_GRANTED &&
+                            // Notifications
+                            NotificationManagerCompat.from(requireContext())
+                                .areNotificationsEnabled()
                     // External Storage
                     if (!BuildUtil.isGooglePlayBuild) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -284,10 +319,12 @@ class SetupFragment : Fragment() {
                                 (permissionsComplete && Environment.isExternalStorageManager())
                         } else {
                             permissionsComplete =
-                                (permissionsComplete && ContextCompat.checkSelfPermission(
-                                    requireContext(),
-                                    Manifest.permission.WRITE_EXTERNAL_STORAGE
-                                ) == PackageManager.PERMISSION_GRANTED)
+                                (
+                                    permissionsComplete && ContextCompat.checkSelfPermission(
+                                        requireContext(),
+                                        Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    )
                         }
                     }
 
@@ -315,7 +352,9 @@ class SetupFragment : Fragment() {
                                 R.string.select_citra_user_folder_description,
                                 buttonAction = {
                                     pageButtonCallback = it
-                                    PermissionsHandler.compatibleSelectDirectory(mainActivity.setupOpenCitraDirectory)
+                                    PermissionsHandler.compatibleSelectDirectory(
+                                        mainActivity.setupOpenCitraDirectory
+                                    )
                                 },
                                 buttonState = {
                                     if (PermissionsHandler.hasWriteAccess(requireContext())) {
@@ -344,7 +383,11 @@ class SetupFragment : Fragment() {
                                     )
                                 },
                                 buttonState = {
-                                    if (preferences.getString(GameHelper.KEY_GAME_PATH, "")!!.isNotEmpty()) {
+                                    if (preferences.getString(
+                                            GameHelper.KEY_GAME_PATH,
+                                            ""
+                                        )!!.isNotEmpty()
+                                    ) {
                                         ButtonState.BUTTON_ACTION_COMPLETE
                                     } else {
                                         ButtonState.BUTTON_ACTION_INCOMPLETE
@@ -353,17 +396,16 @@ class SetupFragment : Fragment() {
                                 isUnskippable = false,
                                 hasWarning = true,
                                 R.string.add_games_warning,
-                                R.string.add_games_warning_description,
+                                R.string.add_games_warning_description
                             )
                         )
-                    },
+                    }
                 ) {
                     if (
                         PermissionsHandler.hasWriteAccess(requireContext()) &&
                         preferences.getString(GameHelper.KEY_GAME_PATH, "")!!.isNotEmpty()
                     ) {
                         PageState.PAGE_STEPS_COMPLETE
-
                     } else {
                         PageState.PAGE_STEPS_INCOMPLETE
                     }
@@ -483,7 +525,8 @@ class SetupFragment : Fragment() {
         if (savedInstanceState == null) {
             hasBeenWarned = BooleanArray(pages.size)
         } else {
-            hasBeenWarned = savedInstanceState.getBooleanArray(KEY_HAS_BEEN_WARNED) ?: BooleanArray(pages.size)
+            hasBeenWarned =
+                savedInstanceState.getBooleanArray(KEY_HAS_BEEN_WARNED) ?: BooleanArray(pages.size)
         }
 
         updateNavigationButtons(binding.viewPager2.currentItem)
@@ -590,8 +633,11 @@ class SetupFragment : Fragment() {
             }
         }
 
-        CitraDirectoryHelper(requireActivity(), true).showCitraDirectoryDialog(result,
-             null, checkForButtonState)
+        CitraDirectoryHelper(requireActivity(), true).showCitraDirectoryDialog(
+            result,
+            null,
+            checkForButtonState
+        )
     }
 
     private fun onGetGamesDirectory(result: Uri) {
@@ -613,7 +659,7 @@ class SetupFragment : Fragment() {
 
     private fun finishSetup() {
         preferences.edit()
-            .putBoolean(Settings.PREF_FIRST_APP_LAUNCH, false)
+            .putBoolean(CitraSettings.PREF_FIRST_APP_LAUNCH, false)
             .apply()
         mainActivity.finishSetup(binding.root.findNavController())
     }
@@ -632,33 +678,32 @@ class SetupFragment : Fragment() {
         hasBeenWarned[page] = true
     }
 
-    private fun setInsets() =
-        ViewCompat.setOnApplyWindowInsetsListener(
-            binding.root
-        ) { _: View, windowInsets: WindowInsetsCompat ->
-            val barInsets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val cutoutInsets = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
+    private fun setInsets() = ViewCompat.setOnApplyWindowInsetsListener(
+        binding.root
+    ) { _: View, windowInsets: WindowInsetsCompat ->
+        val barInsets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+        val cutoutInsets = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
 
-            val leftPadding = barInsets.left + cutoutInsets.left
-            val topPadding = barInsets.top + cutoutInsets.top
-            val rightPadding = barInsets.right + cutoutInsets.right
-            val bottomPadding = barInsets.bottom + cutoutInsets.bottom
+        val leftPadding = barInsets.left + cutoutInsets.left
+        val topPadding = barInsets.top + cutoutInsets.top
+        val rightPadding = barInsets.right + cutoutInsets.right
+        val bottomPadding = barInsets.bottom + cutoutInsets.bottom
 
-            if (resources.getBoolean(R.bool.small_layout)) {
-                binding.viewPager2
-                    .updatePadding(left = leftPadding, top = topPadding, right = rightPadding)
-                binding.constraintButtons
-                    .updatePadding(left = leftPadding, right = rightPadding, bottom = bottomPadding)
-            } else {
-                binding.viewPager2.updatePadding(top = topPadding, bottom = bottomPadding)
-                binding.constraintButtons
-                    .setPadding(
-                        leftPadding + rightPadding,
-                        topPadding,
-                        rightPadding + leftPadding,
-                        bottomPadding
-                    )
-            }
-            windowInsets
+        if (resources.getBoolean(R.bool.small_layout)) {
+            binding.viewPager2
+                .updatePadding(left = leftPadding, top = topPadding, right = rightPadding)
+            binding.constraintButtons
+                .updatePadding(left = leftPadding, right = rightPadding, bottom = bottomPadding)
+        } else {
+            binding.viewPager2.updatePadding(top = topPadding, bottom = bottomPadding)
+            binding.constraintButtons
+                .setPadding(
+                    leftPadding + rightPadding,
+                    topPadding,
+                    rightPadding + leftPadding,
+                    bottomPadding
+                )
         }
+        windowInsets
+    }
 }

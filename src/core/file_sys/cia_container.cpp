@@ -1,14 +1,18 @@
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2017-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include <cryptopp/sha.h>
 #include "common/alignment.h"
+#include "common/file_derived.h"
 #include "common/file_util.h"
 #include "common/logging/log.h"
 #include "core/file_sys/cia_container.h"
 #include "core/file_sys/file_backend.h"
 #include "core/loader/loader.h"
+#include <cryptopp/aes.h>
+#include <cryptopp/modes.h>
+#include "core/hle/service/am/am.h"
 
 namespace FileSys {
 
@@ -70,7 +74,7 @@ Loader::ResultStatus CIAContainer::Load(const FileBackend& backend) {
     return Loader::ResultStatus::Success;
 }
 
-Loader::ResultStatus CIAContainer::Load(FileUtil::IOFile* file) {
+Loader::ResultStatus CIAContainer::Load(FileUtil::IOFileBase* file) {
     if (!file->IsOpen())
         return Loader::ResultStatus::Error;
 
@@ -126,6 +130,11 @@ Loader::ResultStatus CIAContainer::Load(FileUtil::IOFile* file) {
     }
 
     return Loader::ResultStatus::Success;
+}
+
+Loader::ResultStatus CIAContainer::Load(std::unique_ptr<FileUtil::IOFileBase>&& file) {
+    cia_io_file = std::move(file);
+    return Load(cia_io_file.get());
 }
 
 Loader::ResultStatus CIAContainer::Load(std::span<const u8> file_data) {
@@ -215,6 +224,10 @@ Ticket& CIAContainer::GetTicket() {
     return cia_ticket;
 }
 
+const Ticket& CIAContainer::GetTicket() const {
+    return cia_ticket;
+}
+
 const TitleMetadata& CIAContainer::GetTitleMetadata() const {
     return cia_tmd;
 }
@@ -288,6 +301,70 @@ u64 CIAContainer::GetContentSize(std::size_t index) const {
     }
 
     return cia_tmd.GetContentSizeByIndex(index);
+}
+
+std::unique_ptr<FileUtil::IOFileBase> CIAContainer::GetContentFile(std::size_t index) const {
+    if (!cia_io_file) {
+        LOG_ERROR(Service_FS, "missing cia_io_file");
+        return std::make_unique<FileUtil::NullIOFile>();
+    }
+
+    u64 size = GetContentSize(index);
+    u64 offset = GetContentOffset(index);
+    if (!size) {
+        LOG_ERROR(Service_FS, "index {} not found", index);
+        return std::make_unique<FileUtil::NullIOFile>();
+    }
+	
+    if (cia_tmd.HasEncryptedContent(&cia_header)) {	
+		std::ostringstream os;
+		
+		os << FileUtil::GetUserPath(FileUtil::UserPath::UserDir);
+		os << "/dec/";
+		os << fmt::format("{:02x}", cia_tmd.GetTitleID());
+		os << ".";
+		os << index;
+		os << ".dec";
+		
+		std::string decFile = os.str();
+		
+		os << ".tmp";
+		std::string tmpFile = os.str();
+				
+		if(! FileUtil::Exists(decFile)) {
+			FileUtil::CreateFullPath(decFile);
+			FileUtil::Delete(tmpFile);
+			
+			if (auto title_key = GetTicket().GetTitleKey()) {
+				auto ctr = cia_tmd.GetContentCTRByIndex(index);
+				CryptoPP::CBC_Mode<CryptoPP::AES>::Decryption decr;
+				decr.SetKeyWithIV(title_key->data(), title_key->size(), ctr.data());
+				
+				std::vector<u8> buffer;
+				buffer.resize(size);
+				
+                std::size_t totalRead = 0;
+				std::size_t read = 1;
+				while(totalRead < size && read > 0) {
+					read = cia_io_file->ReadAtBytes(buffer.data() + totalRead, size - totalRead, offset + totalRead);
+					if(read > 0) totalRead += read;
+				}
+                
+				decr.ProcessData(buffer.data(), buffer.data(), buffer.size());
+				
+				std::unique_ptr<Service::AM::NCCHCryptoFile> cdfile = std::make_unique<Service::AM::NCCHCryptoFile>(tmpFile, true, true);
+				cdfile->Write(buffer.data(), buffer.size());
+				FileUtil::Rename(tmpFile, decFile);
+			} else {
+				LOG_ERROR(Service_AM, "Could not read title key from ticket for encrypted CIA. {}", decFile);
+				return std::make_unique<FileUtil::NullIOFile>();
+			}
+		}
+		
+		return std::make_unique<FileUtil::IOFile>(decFile, "rb");
+    }
+	
+    return std::make_unique<FileUtil::SubIOFile>(cia_io_file->OpenCopy(), offset, size);
 }
 
 void CIAContainer::Print() const {

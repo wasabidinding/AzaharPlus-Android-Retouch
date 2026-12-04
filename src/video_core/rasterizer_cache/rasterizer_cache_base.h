@@ -1,6 +1,6 @@
-// Copyright 2023 Citra Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #pragma once
 
@@ -56,6 +56,7 @@ DECLARE_ENUM_FLAG_OPERATORS(MatchFlags);
 
 class CustomTexManager;
 class RendererBase;
+enum class SurfaceFlagBits : u32;
 
 template <class T>
 class RasterizerCache {
@@ -104,12 +105,13 @@ public:
 
     /// Load a texture from 3DS memory to OpenGL and cache it (if not already cached)
     SurfaceId GetSurface(const SurfaceParams& params, ScaleMatch match_res_scale,
-                         bool load_if_create);
+                         bool load_if_create, const SurfaceFlagBits& create_initial_flags = {});
 
     /// Attempt to find a subrect (resolution scaled) of a surface, otherwise loads a texture from
     /// 3DS memory to OpenGL and caches it (if not already cached)
     SurfaceRect_Tuple GetSurfaceSubRect(const SurfaceParams& params, ScaleMatch match_res_scale,
-                                        bool load_if_create);
+                                        bool load_if_create,
+                                        const SurfaceFlagBits& create_initial_flags = {});
 
     /// Get a surface based on the texture configuration
     Surface& GetTextureSurface(const Pica::TexturingRegs::FullTextureConfig& config);
@@ -162,6 +164,9 @@ private:
     SurfaceId FindMatch(const SurfaceParams& params, ScaleMatch match_scale_type,
                         std::optional<SurfaceInterval> validate_interval = std::nullopt);
 
+    /// Queues a surface for deletion. It can be recycled until the garbage collector deletes it.
+    void SentenceSurface(SurfaceId surface_id);
+
     /// Unregisters sentenced surfaces that have surpassed the destruction threshold.
     void RunGarbageCollector();
 
@@ -194,7 +199,7 @@ private:
                                     const SurfaceInterval& interval);
 
     /// Create a new surface
-    SurfaceId CreateSurface(const SurfaceParams& params);
+    SurfaceId CreateSurface(const SurfaceParams& params, const SurfaceFlagBits& initial_flags = {});
 
     /// Register surface into the cache
     void RegisterSurface(SurfaceId surface);
@@ -209,6 +214,15 @@ private:
     void UpdatePagesCachedCount(PAddr addr, u32 size, int delta);
 
 private:
+    /// Frames a sentenced surface is kept for recycling after the runtime is done with it.
+    static constexpr u64 RECYCLE_FRAMES = 9;
+
+    struct SentencedSurface {
+        SurfaceId surface_id;
+        u64 resource_tick; ///< Runtime resource tick when the surface was sentenced.
+        u64 frame;         ///< Renderer frame when the surface was sentenced.
+    };
+
     Memory::MemorySystem& memory;
     CustomTexManager& custom_tex_manager;
     Runtime& runtime;
@@ -218,14 +232,14 @@ private:
     tsl::robin_pg_map<u64, std::vector<SurfaceId>, Common::IdentityHash<u64>> page_table;
     std::unordered_map<FramebufferParams, FramebufferId> framebuffers;
     std::unordered_map<SamplerParams, SamplerId> samplers;
-    std::list<std::pair<SurfaceId, u64>> sentenced;
+    std::list<SentencedSurface> sentenced;
     Common::SlotVector<Surface> slot_surfaces;
     Common::SlotVector<Sampler> slot_samplers;
     Common::SlotVector<Framebuffer> slot_framebuffers;
     SurfaceMap dirty_regions;
     PageMap cached_pages;
     u32 resolution_scale_factor;
-    u64 frame_tick{};
+    u8 sample_count;
     FramebufferParams fb_params;
     Settings::TextureFilter filter;
     bool dump_textures;

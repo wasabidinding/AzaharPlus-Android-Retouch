@@ -12,7 +12,7 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import androidx.preference.PreferenceManager
 import org.citra.citra_emu.R
-import org.citra.citra_emu.features.settings.model.Settings
+import org.citra.citra_emu.features.settings.model.CitraSettings
 import org.citra.citra_emu.model.Game
 import java.nio.IntBuffer
 import java.util.Locale
@@ -60,7 +60,7 @@ object ShortcutHelper {
 
     fun selectTopGames(context: Context, games: List<Game>, requestedN: Int): List<Game> {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-        val showSystem = prefs.getBoolean(Settings.PREF_SHOW_HOME_APPS, false)
+        val showSystem = prefs.getBoolean(CitraSettings.PREF_SHOW_HOME_APPS, false)
 
         val filtered = games.filter { game -> if (showSystem) true else !game.isSystemTitle }
 

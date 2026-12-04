@@ -1,8 +1,6 @@
-//FILE MODIFIED BY AzaharPlus APRIL 2025
-
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2014-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #pragma once
 
@@ -11,6 +9,10 @@
 #include "common/swap.h"
 #include "core/file_sys/ncch_container.h"
 #include "core/loader/loader.h"
+
+namespace Service::AM {
+class BundleCIAHandler;
+}
 
 namespace Loader {
 
@@ -26,13 +28,22 @@ public:
         filetype = IdentifyType(this->file.get());
         this->file.reset();
     }
-	
+
+    AppLoader_NCCH(Core::System& system_, FileUtil::IOFileBase&& file)
+            : AppLoader(system_, std::move(file)), base_ncch(&file), overlay_ncch(&base_ncch),
+              filepath("") {
+        filetype = IdentifyType(this->file.get());
+        this->file.reset();
+    }
+
+    ~AppLoader_NCCH();
+
     /**
      * Returns the type of the file
      * @param file FileUtil::IOFile open file
      * @return FileType found, or FileType::Error if this loader doesn't know it
      */
-    static FileType IdentifyType(FileUtil::IOFile* file);
+    static FileType IdentifyType(FileUtil::IOFileBase* file);
 
     FileType GetFileType() override {
         return filetype;
@@ -61,7 +72,7 @@ public:
 
     ResultStatus ReadCode(std::vector<u8>& buffer) override;
 
-    ResultStatus ReadIcon(std::vector<u8>& buffer) override;
+    ResultStatus ReadIcon(std::vector<u8>& buffer, bool prefer_update_icon) override;
 
     ResultStatus ReadBanner(std::vector<u8>& buffer) override;
 
@@ -79,15 +90,19 @@ public:
 
     ResultStatus DumpUpdateRomFS(const std::string& target_path) override;
 
-    ResultStatus ReadTitle(std::string& title) override;
+    ResultStatus ReadTitle(std::string& title, bool prefer_update_title) override;
 
-    CompressFileInfo GetCompressFileInfo() override;
+    LoaderFileInfo GetLoaderFileInfo() override;
 
     bool IsFileCompressed() override;
+
+    bool IsFileBundle() override;
 
     std::string GetFilePath() override {
         return filepath;
     }
+
+    void LoadBundle() override;
 
 private:
     /**
@@ -105,9 +120,12 @@ private:
     /// Detects whether the NCCH contains GBA Virtual Console.
     bool IsGbaVirtualConsole(std::span<const u8> code);
 
+    ResultStatus OpenUpdateNCCH();
+
     FileSys::NCCHContainer base_ncch;
     FileSys::NCCHContainer update_ncch;
     FileSys::NCCHContainer* overlay_ncch;
+    std::unique_ptr<Service::AM::BundleCIAHandler> bundle_cia_handler;
 
     std::vector<u32> preferred_regions;
 

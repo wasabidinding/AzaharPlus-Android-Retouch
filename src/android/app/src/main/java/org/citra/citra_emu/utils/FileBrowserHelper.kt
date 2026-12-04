@@ -1,6 +1,6 @@
 // Copyright 2023 Citra Emulator Project
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 package org.citra.citra_emu.utils
 
@@ -34,6 +34,11 @@ object FileBrowserHelper {
                     val fileExtension = filename?.substring(extensionStart + 1)
                     if (extension.contains(fileExtension)) {
                         filePaths.add(file?.uri.toString())
+                    } else for(ext in extension){
+                        if(filename?.endsWith(ext.toString()) ?: false){
+                            filePaths.add(file.uri.toString())
+                            break
+                        }
                     }
                 }
             }

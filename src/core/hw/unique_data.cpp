@@ -1,11 +1,10 @@
-//FILE MODIFIED BY AzaharPlus APRIL 2025
-
-// Copyright Citra Emulator Project / Azahar Emulator Project
+// Copyright 2025-2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 #include <cryptopp/sha.h>
 #include "common/common_paths.h"
+#include "common/file_derived.h"
 #include "common/logging/log.h"
 #include "core/file_sys/archive_systemsavedata.h"
 #include "core/file_sys/certificate.h"
@@ -20,28 +19,99 @@
 #include <sstream>
 #include <boost/iostreams/device/file_descriptor.hpp>
 #include <boost/iostreams/stream.hpp>
+#include "core/system_titles.h"
 
 namespace HW::UniqueData {
 
 static SecureInfoA secure_info_a;
 static bool secure_info_a_signature_valid = false;
+static bool secure_info_a_region_changed = false;
 static LocalFriendCodeSeedB local_friend_code_seed_b;
 static bool local_friend_code_seed_b_signature_valid = false;
 static FileSys::OTP otp;
 static FileSys::Certificate ct_cert;
 static MovableSedFull movable;
 static bool movable_signature_valid = false;
+static std::mutex load_mutex;
+
+static const unsigned char dummy_secure_info[sizeof(SecureInfoA)] = {
+	0x44, 0x55, 0x4D, 0x4D, 0x59, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x0A, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x0A, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x0A, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x02, 0x00, 0x41, 0x42, 0x43, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x00, 0x00, 0x00, 
+	0x00
+};
+
+static const unsigned char dummy_local_friend_code_seed[sizeof(LocalFriendCodeSeedB)] = {
+	0x44, 0x55, 0x4D, 0x4D, 0x59, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x0A, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x0A, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x0A, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x31, 0x32, 0x33, 0x00, 0x00, 0x00, 0x00, 0x00
+};
+
+static const unsigned char dummy_movable[sizeof(MovableSedFull)] = {
+	0x53, 0x45, 0x45, 0x44, 0x00, 0x01, 0x00, 0x00, 0x44, 0x55, 0x4D, 0x4D, 0x59, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x0A, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x0A, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x0A, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 
+	0x31, 0x32, 0x33, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 
+	0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 
+	0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D, 0x2D
+};
 
 bool SecureInfoA::VerifySignature() const {
-	return true;
-    return HW::RSA::GetSecureInfoSlot().Verify(
-        std::span<const u8>(reinterpret_cast<const u8*>(&body), sizeof(body)), signature);
+    return true;
+    auto sec_info_slot = HW::RSA::GetSecureInfoSlot();
+    return sec_info_slot &&
+           sec_info_slot.Verify(
+               std::span<const u8>(reinterpret_cast<const u8*>(&body), sizeof(body)), signature);
 }
 
 bool LocalFriendCodeSeedB::VerifySignature() const {
-	return true;
-    return HW::RSA::GetLocalFriendCodeSeedSlot().Verify(
-        std::span<const u8>(reinterpret_cast<const u8*>(&body), sizeof(body)), signature);
+    return true;
+    auto lfcs_slot = HW::RSA::GetLocalFriendCodeSeedSlot();
+    return lfcs_slot &&
+           HW::RSA::GetLocalFriendCodeSeedSlot().Verify(
+               std::span<const u8>(reinterpret_cast<const u8*>(&body), sizeof(body)), signature);
 }
 
 bool MovableSed::VerifySignature() const {
@@ -51,58 +121,96 @@ bool MovableSed::VerifySignature() const {
 
 SecureDataLoadStatus LoadSecureInfoA() {
     if (secure_info_a.IsValid()) {
-        return secure_info_a_signature_valid ? SecureDataLoadStatus::Loaded
-                                             : SecureDataLoadStatus::InvalidSignature;
+        if (!HW::RSA::GetSecureInfoSlot()) {
+            return SecureDataLoadStatus::CannotValidateSignature;
+        }
+        return secure_info_a_signature_valid
+                   ? SecureDataLoadStatus::Loaded
+                   : (secure_info_a_region_changed ? SecureDataLoadStatus::RegionChanged
+                                                   : SecureDataLoadStatus::InvalidSignature);
     }
     std::string file_path = GetSecureInfoAPath();
     if (!FileUtil::Exists(file_path)) {
-        return SecureDataLoadStatus::NotFound;
-    }
-    FileUtil::IOFile file(file_path, "rb");
-    if (!file.IsOpen()) {
-        return SecureDataLoadStatus::IOError;
-    }
-    if (file.GetSize() != sizeof(SecureInfoA)) {
-        return SecureDataLoadStatus::Invalid;
-    }
-    if (file.ReadBytes(&secure_info_a, sizeof(SecureInfoA)) != sizeof(SecureInfoA)) {
-        secure_info_a.Invalidate();
-        return SecureDataLoadStatus::IOError;
-    }
-
+		if(Settings::values.enable_required_online_lle_modules.GetValue()){
+        	memcpy(&secure_info_a, dummy_secure_info, sizeof(dummy_secure_info));
+		} else return SecureDataLoadStatus::NotFound;
+    } else {
+		FileUtil::IOFile file(file_path, "rb");
+		if (!file.IsOpen()) {
+			return SecureDataLoadStatus::IOError;
+		}
+		if (file.GetSize() != sizeof(SecureInfoA)) {
+			return SecureDataLoadStatus::Invalid;
+		}
+		if (file.ReadBytes(&secure_info_a, sizeof(SecureInfoA)) != sizeof(SecureInfoA)) {
+			secure_info_a.Invalidate();
+			return SecureDataLoadStatus::IOError;
+		}
+	}
+	
+    secure_info_a_region_changed = false;
     HW::AES::InitKeys();
+    if (!HW::RSA::GetSecureInfoSlot()) {
+        return SecureDataLoadStatus::CannotValidateSignature;
+    }
     secure_info_a_signature_valid = secure_info_a.VerifySignature();
     if (!secure_info_a_signature_valid) {
-        LOG_WARNING(HW, "SecureInfo_A signature check failed");
+        // Check if the file has been region changed
+        SecureInfoA copy = secure_info_a;
+        for (u8 orig_reg = 0; orig_reg < Region::COUNT; orig_reg++) {
+            if (orig_reg == secure_info_a.body.region) {
+                continue;
+            }
+            copy.body.region = orig_reg;
+            if (copy.VerifySignature()) {
+                secure_info_a_region_changed = true;
+                LOG_WARNING(HW, "SecureInfo_A is region changed and its signature invalid");
+                break;
+            }
+        }
+        if (!secure_info_a_region_changed) {
+            LOG_WARNING(HW, "SecureInfo_A signature check failed");
+        }
     }
 
-    return secure_info_a_signature_valid ? SecureDataLoadStatus::Loaded
-                                         : SecureDataLoadStatus::InvalidSignature;
+    return secure_info_a_signature_valid
+               ? SecureDataLoadStatus::Loaded
+               : (secure_info_a_region_changed ? SecureDataLoadStatus::RegionChanged
+                                               : SecureDataLoadStatus::InvalidSignature);
 }
 
 SecureDataLoadStatus LoadLocalFriendCodeSeedB() {
     if (local_friend_code_seed_b.IsValid()) {
+        if (!HW::RSA::GetLocalFriendCodeSeedSlot()) {
+            return SecureDataLoadStatus::CannotValidateSignature;
+        }
         return local_friend_code_seed_b_signature_valid ? SecureDataLoadStatus::Loaded
                                                         : SecureDataLoadStatus::InvalidSignature;
     }
     std::string file_path = GetLocalFriendCodeSeedBPath();
     if (!FileUtil::Exists(file_path)) {
-        return SecureDataLoadStatus::NotFound;
-    }
-    FileUtil::IOFile file(file_path, "rb");
-    if (!file.IsOpen()) {
-        return SecureDataLoadStatus::IOError;
-    }
-    if (file.GetSize() != sizeof(LocalFriendCodeSeedB)) {
-        return SecureDataLoadStatus::Invalid;
-    }
-    if (file.ReadBytes(&local_friend_code_seed_b, sizeof(LocalFriendCodeSeedB)) !=
-        sizeof(LocalFriendCodeSeedB)) {
-        local_friend_code_seed_b.Invalidate();
-        return SecureDataLoadStatus::IOError;
-    }
+        if(Settings::values.enable_required_online_lle_modules.GetValue()){
+        	memcpy(&local_friend_code_seed_b, dummy_local_friend_code_seed, sizeof(dummy_local_friend_code_seed));
+		} else return SecureDataLoadStatus::NotFound;
+    } else {
+		FileUtil::IOFile file(file_path, "rb");
+		if (!file.IsOpen()) {
+			return SecureDataLoadStatus::IOError;
+		}
+		if (file.GetSize() != sizeof(LocalFriendCodeSeedB)) {
+			return SecureDataLoadStatus::Invalid;
+		}
+		if (file.ReadBytes(&local_friend_code_seed_b, sizeof(LocalFriendCodeSeedB)) !=
+			sizeof(LocalFriendCodeSeedB)) {
+			local_friend_code_seed_b.Invalidate();
+			return SecureDataLoadStatus::IOError;
+		}
+	}
 
     HW::AES::InitKeys();
+    if (!HW::RSA::GetLocalFriendCodeSeedSlot()) {
+        return SecureDataLoadStatus::CannotValidateSignature;
+    }
     local_friend_code_seed_b_signature_valid = local_friend_code_seed_b.VerifySignature();
     if (!local_friend_code_seed_b_signature_valid) {
         LOG_WARNING(HW, "LocalFriendCodeSeed_B signature check failed");
@@ -113,14 +221,23 @@ SecureDataLoadStatus LoadLocalFriendCodeSeedB() {
 }
 
 SecureDataLoadStatus LoadOTP() {
+	std::scoped_lock lock(load_mutex);
+	
     if (otp.Valid()) {
         return SecureDataLoadStatus::Loaded;
     }
+
+    auto is_all_zero = [](const auto& arr) {
+        return std::all_of(arr.begin(), arr.end(), [](auto x) { return x == 0; });
+    };
 
     const std::string filepath = GetOTPPath();
 
     HW::AES::InitKeys();
     auto otp_keyiv = HW::AES::GetOTPKeyIV();
+    if (is_all_zero(otp_keyiv.first) || is_all_zero(otp_keyiv.second)) {
+        return SecureDataLoadStatus::NoCryptoKeys;
+    }
 
     auto loader_status = otp.Load(filepath, otp_keyiv.first, otp_keyiv.second);
     if (loader_status != Loader::ResultStatus::Success) {
@@ -148,9 +265,9 @@ SecureDataLoadStatus LoadOTP() {
 
     if (!ct_cert.VerifyMyself(HW::ECC::GetRootPublicKey())) {
         LOG_ERROR(HW, "CTCert failed verification");
-        otp.Invalidate();
-        ct_cert.Invalidate();
-        return SecureDataLoadStatus::IOError;
+    //    otp.Invalidate();
+    //    ct_cert.Invalidate();
+    //    return SecureDataLoadStatus::IOError;
     }
 
     return SecureDataLoadStatus::Loaded;
@@ -158,30 +275,39 @@ SecureDataLoadStatus LoadOTP() {
 
 SecureDataLoadStatus LoadMovable() {
     if (movable.IsValid()) {
+        if (!HW::RSA::GetLocalFriendCodeSeedSlot()) {
+            return SecureDataLoadStatus::CannotValidateSignature;
+        }
         return movable_signature_valid ? SecureDataLoadStatus::Loaded
                                        : SecureDataLoadStatus::InvalidSignature;
     }
     std::string file_path = GetMovablePath();
     if (!FileUtil::Exists(file_path)) {
-        return SecureDataLoadStatus::NotFound;
-    }
-    FileUtil::IOFile file(file_path, "rb");
-    if (!file.IsOpen()) {
-        return SecureDataLoadStatus::IOError;
-    }
+        if(Settings::values.enable_required_online_lle_modules.GetValue()){
+        	memcpy(&movable, dummy_movable, sizeof(dummy_movable));
+		} else return SecureDataLoadStatus::NotFound;
+    } else {
+		FileUtil::IOFile file(file_path, "rb");
+		if (!file.IsOpen()) {
+			return SecureDataLoadStatus::IOError;
+		}
 
-    std::size_t size = file.GetSize();
-    if (size != sizeof(MovableSedFull) && size != sizeof(MovableSed)) {
-        return SecureDataLoadStatus::Invalid;
-    }
+		std::size_t size = file.GetSize();
+		if (size != sizeof(MovableSedFull) && size != sizeof(MovableSed)) {
+			return SecureDataLoadStatus::Invalid;
+		}
 
-    std::memset(&movable, 0, sizeof(movable));
-    if (file.ReadBytes(&movable, size) != size) {
-        movable.Invalidate();
-        return SecureDataLoadStatus::IOError;
-    }
+		std::memset(&movable, 0, sizeof(movable));
+		if (file.ReadBytes(&movable, size) != size) {
+			movable.Invalidate();
+			return SecureDataLoadStatus::IOError;
+		}
+	}
 
     HW::AES::InitKeys();
+    if (!HW::RSA::GetLocalFriendCodeSeedSlot()) {
+        return SecureDataLoadStatus::CannotValidateSignature;
+    }
     movable_signature_valid = movable.VerifySignature();
     if (!movable_signature_valid) {
         LOG_WARNING(HW, "movable.sed signature check failed");
@@ -210,37 +336,90 @@ std::string GetMovablePath() {
 SecureInfoA& GetSecureInfoA() {
     LoadSecureInfoA();
 
+	std::string file_path = GetSecureInfoAPath();
+    if (!FileUtil::Exists(file_path)) {		
+		if(Settings::values.enable_required_online_lle_modules.GetValue()){
+        	const auto current_region = Settings::values.region_value.GetValue();
+			for (u32 region = 0; region < Core::NUM_SYSTEM_TITLE_REGIONS; region++) {
+				if(region == 3 && current_region != 3) continue;
+				const auto path = Core::GetHomeMenuNcchPath(region);
+			
+				if(!path.empty() && FileUtil::Exists(path))
+				{
+					secure_info_a.body.region = region;
+				
+					if(current_region == static_cast<int>(region))
+					{
+						break;
+					}
+				}
+			}
+		} else secure_info_a.Invalidate();
+	}
+	
     return secure_info_a;
 }
 
 LocalFriendCodeSeedB& GetLocalFriendCodeSeedB() {
     LoadLocalFriendCodeSeedB();
 
+	std::string file_path = GetLocalFriendCodeSeedBPath();
+    if (!FileUtil::Exists(file_path)) {
+		if(!Settings::values.enable_required_online_lle_modules.GetValue())
+		{
+			local_friend_code_seed_b.Invalidate();
+		}
+	}
+	
     return local_friend_code_seed_b;
 }
 
 FileSys::Certificate& GetCTCert() {
     LoadOTP();
 
+    std::string file_path = GetOTPPath();
+    if (!FileUtil::Exists(file_path)) {
+		if(!Settings::values.enable_required_online_lle_modules.GetValue())
+		{
+			ct_cert.Invalidate();
+		}
+	}
+	
     return ct_cert;
 }
 
 FileSys::OTP& GetOTP() {
     LoadOTP();
 
+    std::string file_path = GetOTPPath();
+    if (!FileUtil::Exists(file_path)) {
+		if(!Settings::values.enable_required_online_lle_modules.GetValue())
+		{
+			otp.Invalidate();
+		}
+	}
+	
     return otp;
 }
 MovableSedFull& GetMovableSed() {
     LoadMovable();
 
+    std::string file_path = GetMovablePath();
+    if (!FileUtil::Exists(file_path)) {
+		if(!Settings::values.enable_required_online_lle_modules.GetValue())
+		{
+			movable.Invalidate();
+		}
+	}
+	
     return movable;
 }
 void InvalidateSecureData() {
-/*    secure_info_a.Invalidate();
+    secure_info_a.Invalidate();
     local_friend_code_seed_b.Invalidate();
     otp.Invalidate();
     ct_cert.Invalidate();
-    movable.Invalidate();*/
+    movable.Invalidate();
 }
 
 static std::string binToHex(u8 bin[])
@@ -271,8 +450,9 @@ static bool isHeaderReadable(NCCH_Header ncch_header)
 {
 	bool ret = true;
 	
-	if (Loader::MakeMagic('N', 'C', 'S', 'D') != ncch_header.magic
-	&&  Loader::MakeMagic('N', 'C', 'C', 'H') != ncch_header.magic
+	if (FileUtil::MakeMagic('N', 'C', 'S', 'D') != ncch_header.magic
+	&&  FileUtil::MakeMagic('N', 'C', 'C', 'H') != ncch_header.magic
+	&&  memcmp("Z3DS", ncch_header.signature, 4) != 0
 	&&  memcmp("NDHT", ncch_header.signature, 4) != 0
 	&&  memcmp("dlplay", ncch_header.signature, 6) != 0
 	&&  memcmp("NARC", ncch_header.signature + 128, 4) != 0
@@ -376,7 +556,7 @@ static void loadDigests(std::map<std::string, int> &digests)
 	
 	LoadOTP();
 	
-	if (ct_cert.IsValid() && otp.Valid()) {
+	if (ct_cert.IsValid() && otp.Valid() && otp.GetDeviceID() != 0x34333231) {	// ignore dummy otp
 		struct {
 			ECC::PublicKey pkey;
 			u32 device_id;
@@ -417,9 +597,38 @@ static std::string findDigest(std::string filename)
 	return ret;
 }
 
-std::unique_ptr<FileUtil::IOFile> OpenUniqueCryptoFile(const std::string& filename,
-                                                       const char openmode[], UniqueCryptoFileID id,
-                                                       int flags) {
+bool IsUniqueCryptoFile(FileUtil::IOFileBase* file, UniqueCryptoFileID id) {
+	std::string sdigest = findDigest(file->Filename());
+	
+	return sdigest.length() == 64;
+}
+
+std::unique_ptr<FileUtil::IOFileBase> OpenUniqueCryptoFile(
+	std::unique_ptr<FileUtil::IOFileBase>&& underlying_file, const char openmode[],
+    UniqueCryptoFileID id) {
+	std::string sdigest = findDigest(underlying_file->Filename());
+
+	if(sdigest.length() == 64)
+	{
+		u8 digest[CryptoPP::SHA256::DIGESTSIZE];
+		memcpy(digest, hexToBin(sdigest).data(), 32);
+		
+		std::vector<u8> key(0x10);
+		std::vector<u8> ctr(0x10);
+		memcpy(key.data(), digest, 0x10);
+		memcpy(ctr.data(), digest + 0x10, 12);
+
+//		LOG_ERROR(HW, "digest dump {}", binToHex(digest));
+
+		return std::make_unique<FileUtil::CryptoIOFile>(std::move(underlying_file), openmode, key, ctr);
+	}
+	
+	return std::make_unique<FileUtil::NullIOFile>();
+}
+
+std::unique_ptr<FileUtil::IOFileBase> OpenUniqueCryptoFile(const std::string& filename,
+                                                           const char openmode[],
+                                                           UniqueCryptoFileID id, int flags) {
 	std::string sdigest = findDigest(filename);
 
 	if(sdigest.length() == 64)

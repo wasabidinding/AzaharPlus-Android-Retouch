@@ -1,8 +1,6 @@
-//FILE MODIFIED BY AzaharPlus APRIL 2025
-
-// Copyright Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Copyright 2015-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include <QActionGroup>
 #include <QApplication>
@@ -22,6 +20,7 @@
 #include <QMessageBox>
 #include <QModelIndex>
 #include <QPainter>
+#include <QScreen>
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QStyledItemDelegate>
@@ -90,6 +89,13 @@ bool GameListSearchField::KeyReleaseEater::eventFilter(QObject* obj, QEvent* eve
             }
             break;
         }
+        // up, down, tab
+        // If the up arrow, down arrow, or tab key is pressed, this should move focus to the
+        // treeview
+        case Qt::Key_Up:
+        case Qt::Key_Down: {
+            gamelist->tree_view->setFocus();
+        }
         default:
             return QObject::eventFilter(obj, event);
         }
@@ -102,15 +108,7 @@ void GameListSearchField::setFilterResult(int visible, int total) {
     this->visible = visible;
     this->total = total;
 
-    QString result_of_text = tr("of");
-    QString result_text;
-    if (total == 1) {
-        result_text = tr("result");
-    } else {
-        result_text = tr("results");
-    }
-    label_filter_result->setText(
-        QStringLiteral("%1 %2 %3 %4").arg(visible).arg(result_of_text).arg(total).arg(result_text));
+    label_filter_result->setText(QStringLiteral("%1/%2").arg(visible).arg(total));
 }
 
 bool GameListSearchField::IsEmpty() const {
@@ -381,6 +379,8 @@ GameList::GameList(PlayTime::PlayTimeManager& play_time_manager_, GMainWindow* p
     item_model->setSortRole(GameListItemPath::SortRole);
 
     connect(main_window, &GMainWindow::UpdateThemedIcons, this, &GameList::OnUpdateThemedIcons);
+    connect(main_window, &GMainWindow::InstalledTitlesChanged, this,
+            &GameList::RefreshGameDirectory);
     connect(tree_view, &QTreeView::activated, this, &GameList::ValidateEntry);
     connect(tree_view, &QTreeView::customContextMenuRequested, this, &GameList::PopupContextMenu);
     connect(tree_view, &QTreeView::expanded, this, &GameList::OnItemExpanded);
@@ -529,6 +529,16 @@ void GameList::DonePopulating(const QStringList& watch_list) {
     emit PopulatingCompleted();
 }
 
+// Creating a pop-up on a secondary screen that has a different DPI causes the pop-up to appear
+// in the wrong position. So first set the screen the menu should appear in before creatig it, so
+// that it uses the correct DPI.
+static void ExecContextMenu(QMenu& menu, const QPoint& global_pos) {
+    if (QScreen* screen = QGuiApplication::screenAt(global_pos)) {
+        menu.setScreen(screen);
+    }
+    menu.exec(global_pos);
+}
+
 void GameList::PopupContextMenu(const QPoint& menu_location) {
     QModelIndex item = tree_view->indexAt(menu_location);
     if (!item.isValid())
@@ -561,7 +571,7 @@ void GameList::PopupContextMenu(const QPoint& menu_location) {
         break;
     }
 
-    context_menu.exec(tree_view->viewport()->mapToGlobal(menu_location));
+    ExecContextMenu(context_menu, tree_view->viewport()->mapToGlobal(menu_location));
 }
 
 void GameList::PopupHeaderContextMenu(const QPoint& menu_location) {
@@ -590,7 +600,7 @@ void GameList::PopupHeaderContextMenu(const QPoint& menu_location) {
         });
     }
 
-    context_menu.exec(tree_view->viewport()->mapToGlobal(menu_location));
+    ExecContextMenu(context_menu, tree_view->viewport()->mapToGlobal(menu_location));
 }
 
 void GameList::UpdateColumnVisibility() {
@@ -856,7 +866,7 @@ void GameList::AddGamePopup(QMenu& context_menu, const QString& path, const QStr
 #endif
     connect(uninstall_all, &QAction::triggered, this, [=, this] {
         QMessageBox::StandardButton answer = QMessageBox::question(
-            this, tr("Azahar"),
+            this, QStringLiteral("Azahar"),
             tr("Are you sure you want to completely uninstall '%1'?\n\nThis will "
                "delete the application if installed, as well as any installed updates or DLC.")
                 .arg(name),
@@ -878,9 +888,10 @@ void GameList::AddGamePopup(QMenu& context_menu, const QString& path, const QStr
         }
     });
     connect(uninstall_game, &QAction::triggered, this, [this, name, media_type, program_id] {
-        QMessageBox::StandardButton answer = QMessageBox::question(
-            this, tr("Azahar"), tr("Are you sure you want to uninstall '%1'?").arg(name),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        QMessageBox::StandardButton answer =
+            QMessageBox::question(this, QStringLiteral("Azahar"),
+                                  tr("Are you sure you want to uninstall '%1'?").arg(name),
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (answer == QMessageBox::Yes) {
             std::vector<std::tuple<Service::FS::MediaType, u64, QString>> titles;
             titles.emplace_back(media_type, program_id, name);
@@ -889,7 +900,7 @@ void GameList::AddGamePopup(QMenu& context_menu, const QString& path, const QStr
     });
     connect(uninstall_update, &QAction::triggered, this, [this, name, update_program_id] {
         QMessageBox::StandardButton answer = QMessageBox::question(
-            this, tr("Azahar"),
+            this, QStringLiteral("Azahar"),
             tr("Are you sure you want to uninstall the update for '%1'?").arg(name),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (answer == QMessageBox::Yes) {
@@ -901,7 +912,7 @@ void GameList::AddGamePopup(QMenu& context_menu, const QString& path, const QStr
     });
     connect(uninstall_dlc, &QAction::triggered, this, [this, name, dlc_program_id] {
         QMessageBox::StandardButton answer = QMessageBox::question(
-            this, tr("Azahar"),
+            this, QStringLiteral("Azahar"),
             tr("Are you sure you want to uninstall all DLC for '%1'?").arg(name),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (answer == QMessageBox::Yes) {
@@ -1126,10 +1137,10 @@ void GameList::LoadInterfaceLayout() {
 }
 
 const QStringList GameList::supported_file_extensions = {
-    QStringLiteral("3dsx"), QStringLiteral("elf"), QStringLiteral("axf"),   QStringLiteral("cci"),
-    QStringLiteral("cxi"),  QStringLiteral("app"), QStringLiteral("z3dsx"), QStringLiteral("zcci"),
-    QStringLiteral("zcxi"), QStringLiteral("3ds"),
-};
+    QStringLiteral("3ds"),   QStringLiteral("3dsx"), QStringLiteral("app"),
+    QStringLiteral("axf"),   QStringLiteral("bcci"), QStringLiteral("bcxi"),
+    QStringLiteral("cci"),   QStringLiteral("cxi"),  QStringLiteral("elf"),
+    QStringLiteral("z3dsx"), QStringLiteral("zcci"), QStringLiteral("zcxi")};
 
 void GameList::RefreshGameDirectory() {
     // Do not scan directories when the system is powered on, it will be

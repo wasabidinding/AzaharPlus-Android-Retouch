@@ -1,6 +1,6 @@
-// Copyright 2020 Citra Emulator Project
+// Copyright 2020-2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 #pragma once
 
@@ -15,9 +15,11 @@ struct SaveStateInfo {
     u64 time;
     enum class ValidationStatus {
         OK,
-        RevisionDismatch,
+        RevisionMismatch,
+        BuildMismatch,
     } status;
     std::string build_name;
+    std::string build_version;
 };
 
 constexpr u32 SaveStateSlotCount = 11; // Maximum count of savestate slots
@@ -40,5 +42,7 @@ std::vector<SaveStateInfo> ListSaveStates(u64 program_id, u64 movie_id);
 // AutoSaveBak1Slot / AutoSaveBak2Slot so callers can route loads back through
 // the regular signal pipeline.
 std::vector<SaveStateInfo> ListAutoSaveBackups(u64 program_id, u64 movie_id);
+
+SaveStateInfo GetSaveStateInfo(u64 program_id, u64 movie_id, u32 slot);
 
 } // namespace Core

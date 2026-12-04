@@ -167,7 +167,7 @@ class HotCornerOverlay @JvmOverloads constructor(
         }
         // Safety net: release anything the zones didn't account for.
         for (id in heldButtonCounts.keys.toList()) {
-            NativeLibrary.onGamePadEvent(NativeLibrary.TouchScreenDevice, id, NativeLibrary.ButtonState.RELEASED)
+            NativeLibrary.onGamePadEvent(NativeLibrary.TOUCHSCREEN_DEVICE, id, NativeLibrary.ButtonState.RELEASED)
         }
         heldButtonCounts.clear()
         ownedPointerIds = 0
@@ -319,7 +319,7 @@ class HotCornerOverlay @JvmOverloads constructor(
         val count = (heldButtonCounts[id] ?: 0) + 1
         heldButtonCounts[id] = count
         if (count == 1) {
-            NativeLibrary.onGamePadEvent(NativeLibrary.TouchScreenDevice, id, NativeLibrary.ButtonState.PRESSED)
+            NativeLibrary.onGamePadEvent(NativeLibrary.TOUCHSCREEN_DEVICE, id, NativeLibrary.ButtonState.PRESSED)
         }
     }
 
@@ -327,7 +327,7 @@ class HotCornerOverlay @JvmOverloads constructor(
         val count = (heldButtonCounts[id] ?: return) - 1
         if (count <= 0) {
             heldButtonCounts.remove(id)
-            NativeLibrary.onGamePadEvent(NativeLibrary.TouchScreenDevice, id, NativeLibrary.ButtonState.RELEASED)
+            NativeLibrary.onGamePadEvent(NativeLibrary.TOUCHSCREEN_DEVICE, id, NativeLibrary.ButtonState.RELEASED)
         } else {
             heldButtonCounts[id] = count
         }

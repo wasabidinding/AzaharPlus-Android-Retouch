@@ -168,63 +168,6 @@ class AboutGameBottomSheet : BottomSheetDialogFragment() {
             Navigation.findNavController(requireActivity(), R.id.fragment_container).navigate(action)
         }
 
-        // 图形 API 覆盖下拉菜单
-        // API 选择值按 settings 风格展示为单行：标题左、值右
-        val apiValueView = view.findViewById<TextView>(R.id.api_override_value)
-        val perGameOverrideKey = "override_graphics_api_value_" + game.titleId // 0 system, 1 GL, 2 VK
-        val items = listOf(
-            getString(R.string.system_default),
-            getString(R.string.opengles),
-            getString(R.string.vulkan)
-        )
-        val savedValue = PreferenceManager.getDefaultSharedPreferences(CitraApplication.appContext).getInt(perGameOverrideKey, 0)
-        apiValueView.text = items.getOrElse(savedValue) { items[0] }
-        // 点击整行或 value 弹出单选对话框
-        val openChooser: (View) -> Unit = {
-            com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.graphics_api)
-                .setSingleChoiceItems(items.toTypedArray(), savedValue) { dialog, which ->
-                    PreferenceManager.getDefaultSharedPreferences(CitraApplication.appContext)
-                        .edit().putInt(perGameOverrideKey, which).apply()
-                    apiValueView.text = items[which]
-                    dialog.dismiss()
-                }
-                .setNegativeButton(R.string.close, null)
-                .show()
-        }
-        apiValueView.setOnClickListener(openChooser)
-        view.findViewById<View>(R.id.api_row).setOnClickListener(openChooser)
-
-        // LCD Shader 覆盖设置
-        val lcdShaderValueView = view.findViewById<TextView>(R.id.lcd_shader_value)
-        val perGameLcdOverrideKey = "override_lcd_shader_value_" + game.titleId // 0 system, 1 on, 2 off
-        val lcdItems = listOf(
-            getString(R.string.system_default),
-            getString(R.string.lcd_effect),
-            getString(R.string.none)
-        )
-        val savedLcdValue = PreferenceManager.getDefaultSharedPreferences(CitraApplication.appContext).getInt(perGameLcdOverrideKey, 0)
-        lcdShaderValueView.text = lcdItems.getOrElse(savedLcdValue) { lcdItems[0] }
-        
-        val openLcdChooser: (View) -> Unit = {
-            com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.post_processing_shader_name)
-                .setSingleChoiceItems(lcdItems.toTypedArray(), savedLcdValue) { dialog, which ->
-                    PreferenceManager.getDefaultSharedPreferences(CitraApplication.appContext)
-                        .edit().putInt(perGameLcdOverrideKey, which).apply()
-                    lcdShaderValueView.text = lcdItems[which]
-                    
-                    // Update the global setting for the current game
-                    updatePerGameLcdSetting(game.titleId, which)
-                    
-                    dialog.dismiss()
-                }
-                .setNegativeButton(R.string.close, null)
-                .show()
-        }
-        lcdShaderValueView.setOnClickListener(openLcdChooser)
-        view.findViewById<View>(R.id.lcd_row).setOnClickListener(openLcdChooser)
-
         view.findViewById<MaterialButton>(R.id.game_shortcut).setOnClickListener {
             val shortcutManager = requireContext().getSystemService(ShortcutManager::class.java)
             if (shortcutManager == null || !shortcutManager.isRequestPinShortcutSupported) {
@@ -270,11 +213,6 @@ class AboutGameBottomSheet : BottomSheetDialogFragment() {
         }
 
         // 移除直接在关于面板选择图标的入口，改为在"添加到主屏幕"流程中选择
-    }
-
-    private fun updatePerGameLcdSetting(titleId: Long, setting: Int) {
-        // Update the per-game LCD setting in the native renderer
-        NativeLibrary.updatePerGameLcdSetting(setting)
     }
 
     private fun createPinnedShortcut(srcBitmap: Bitmap?) {
