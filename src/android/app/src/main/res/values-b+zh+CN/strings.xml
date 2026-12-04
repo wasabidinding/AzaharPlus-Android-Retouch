@@ -861,6 +861,11 @@
     <string name="loading_save_state">正在加载存档…</string>
     <string name="game_loaded_successfully">游戏加载完成</string>
     <string name="game_ready">游戏已就绪</string>
+    <string name="per_game_settings">单游戏设置</string>
+    <string name="game_context_clear_shader_cache">清除着色器缓存</string>
+    <string name="clearing_shader_cache">正在清除着色器缓存…</string>
+    <string name="clear_shader_cache_confirmation">删除“%1$s”保存在磁盘上的着色器缓存？\n\n下次游玩时会自动重新生成。如果游戏在载入后开始崩溃或卡死，可以试试这个。</string>
+    <string name="clear_shader_cache_done">着色器缓存已清除</string>
     <string name="auto_load_state">自动读取存档</string>
     
     <!-- Post-processing shader options -->

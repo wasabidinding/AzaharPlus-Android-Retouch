@@ -120,22 +120,15 @@
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/about_game_play"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="wrap_content"
+                style="@style/Widget.Material3.Button.Icon"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_weight="1"
                 android:contentDescription="@string/play"
                 android:focusedByDefault="true"
                 android:text="@string/play"
+                android:textAlignment="center"
                 app:icon="@drawable/ic_play" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/cheats"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:contentDescription="@string/cheats"
-                android:text="@string/cheats" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/menu_button_open"
@@ -164,8 +157,6 @@
                 android:contentDescription="@string/shortcut"
                 app:icon="@drawable/ic_shortcut"
                 app:iconGravity="textStart" />
-
-            
 
         </LinearLayout>
 
@@ -230,6 +221,39 @@
                     android:layout_centerVertical="true" />
             </RelativeLayout>
 
+            <!-- Opens upstream's per-application settings for this game -->
+            <RelativeLayout
+                android:id="@+id/per_game_settings_row"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:background="?attr/selectableItemBackground"
+                android:clickable="true"
+                android:focusable="true"
+                android:paddingVertical="4dp">
+
+                <com.google.android.material.textview.MaterialTextView
+                    android:id="@+id/per_game_settings_label"
+                    style="@style/TextAppearance.Material3.TitleMedium"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_alignParentStart="true"
+                    android:layout_centerVertical="true"
+                    android:text="@string/per_game_settings"
+                    android:textStyle="normal" />
+
+                <com.google.android.material.textview.MaterialTextView
+                    android:id="@+id/per_game_settings_chevron"
+                    style="@style/TextAppearance.Material3.TitleLarge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_alignParentEnd="true"
+                    android:layout_centerVertical="true"
+                    android:layout_marginEnd="8dp"
+                    android:importantForAccessibility="no"
+                    android:text="›"
+                    android:textColor="?attr/colorOnSurfaceVariant" />
+            </RelativeLayout>
+
         </LinearLayout>
 
         <LinearLayout
@@ -245,6 +269,14 @@
             app:layout_constraintHorizontal_bias="0.0"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toBottomOf="@+id/game_toggles_container">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/cheats"
+                style="@style/Widget.Material3.Button.TonalButton.Icon"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="@string/cheats"
+                android:text="@string/cheats" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/insert_cartridge_button"

@@ -36,7 +36,8 @@ import org.citra.citra_emu.NativeLibrary
 import org.citra.citra_emu.R
 import org.citra.citra_emu.model.Game
 import androidx.preference.PreferenceManager
-import org.citra.citra_emu.features.settings.model.IntSetting
+import org.citra.citra_emu.features.settings.ui.SettingsActivity
+import org.citra.citra_emu.features.settings.utils.SettingsFile
 import org.citra.citra_emu.utils.FileUtil
 import org.citra.citra_emu.utils.GameIconUtils
 import org.citra.citra_emu.viewmodel.GamesViewModel
@@ -198,6 +199,19 @@ class AboutGameBottomSheet : BottomSheetDialogFragment() {
                 .show()
         }
 
+        // 单游戏设置：打开上游的 Per-Application Settings（自制软件没有 titleId，不显示）
+        val perGameSettingsRow = view.findViewById<View>(R.id.per_game_settings_row)
+        perGameSettingsRow.visibility = if (game.titleId != 0L) View.VISIBLE else View.GONE
+        perGameSettingsRow.setOnClickListener {
+            SettingsActivity.launch(
+                requireContext(),
+                SettingsFile.FILE_NAME_CONFIG,
+                String.format("%016X", game.titleId),
+                game.title
+            )
+            dismissAllowingStateLoss()
+        }
+
         view.findViewById<MaterialButton>(R.id.cheats).setOnClickListener {
             val action = org.citra.citra_emu.features.cheats.ui.CheatsFragmentDirections.actionGlobalCheatsFragment(game.titleId)
             Navigation.findNavController(requireActivity(), R.id.fragment_container).navigate(action)
@@ -349,77 +363,20 @@ class AboutGameBottomSheet : BottomSheetDialogFragment() {
             .setTitle(R.string.game_context_clear_shader_cache)
             .setMessage(getString(R.string.clear_shader_cache_confirmation, game.title))
             .setPositiveButton(R.string.clear) { _, _ ->
+                val titleId = game.titleId
                 IndeterminateProgressDialogFragment.newInstance(
                     requireActivity(),
                     R.string.clearing_shader_cache,
                     false
                 ) {
-                    val deleted = deleteShaderCacheFiles()
-                    if (deleted > 0) {
-                        CitraApplication.appContext.getString(R.string.clear_shader_cache_result, deleted)
-                    } else {
-                        CitraApplication.appContext.getString(R.string.clear_shader_cache_none)
-                    }
+                    // Same native code path as upstream's "Delete Shader Cache", for both backends
+                    NativeLibrary.deleteVulkanShaderCache(titleId)
+                    NativeLibrary.deleteOpenGLShaderCache(titleId)
+                    CitraApplication.appContext.getString(R.string.clear_shader_cache_done)
                 }.show(parentFragmentManager, IndeterminateProgressDialogFragment.TAG)
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
-    }
-
-    /**
-     * Deletes this title's on-disk shader and pipeline caches (OpenGL + Vulkan), mirroring the
-     * desktop "Delete Shader Cache" action. Returns the number of files removed. Runs on a
-     * background thread. Folders are located via the SAF-backed documents tree's folderUriHelper
-     * (which, unlike resolvePath, has no path whitelist), then individual files are removed with
-     * DocumentFile — so no native/core code is touched and only this title's caches are deleted.
-     */
-    private fun deleteShaderCacheFiles(): Int {
-        val tree = CitraApplication.documentsTree
-        val context = CitraApplication.appContext
-        val id = String.format("%016X", game.titleId)
-        var deleted = 0
-
-        // (shader subdirectory, exact file name) pairs, all keyed by this title's ID. Other games'
-        // caches live in the same folders, so we delete by exact name rather than wiping the dir.
-        val targets = listOf(
-            "shaders/opengl/transferable" to "$id.bin",
-            "shaders/opengl/precompiled/separable" to "$id.bin",
-            "shaders/opengl/precompiled/conventional" to "$id.bin",
-            "shaders/vulkan/transferable" to "${id}_vs.vkch",
-            "shaders/vulkan/transferable" to "${id}_fs.vkch",
-            "shaders/vulkan/transferable" to "${id}_gs.vkch",
-            "shaders/vulkan/transferable" to "${id}_pl.vkch"
-        )
-        targets.forEach { (dir, name) ->
-            try {
-                val dirUri = tree.folderUriHelper(dir) ?: return@forEach
-                val file = DocumentFile.fromTreeUri(context, dirUri)?.findFile(name)
-                if (file != null && file.delete()) deleted++
-            } catch (e: Exception) {
-                android.util.Log.e(TAG, "Failed to delete shader cache file $dir/$name: ${e.message}")
-            }
-        }
-
-        // Vulkan driver pipeline cache files are named "<id>-<vendor><device>.bin"; the suffix
-        // depends on the GPU, so enumerate the directory and match by title-id prefix.
-        val pipelineFiles = try {
-            val pipelineUri = tree.folderUriHelper("shaders/vulkan/pipeline")
-            if (pipelineUri != null) DocumentFile.fromTreeUri(context, pipelineUri)?.listFiles() else null
-        } catch (e: Exception) {
-            android.util.Log.e(TAG, "Failed to enumerate Vulkan pipeline cache: ${e.message}")
-            null
-        }
-        // Delete each match in its own try so one failure doesn't skip the rest.
-        pipelineFiles?.forEach { f ->
-            try {
-                val n = f.name
-                if (n != null && n.startsWith(id) && f.delete()) deleted++
-            } catch (e: Exception) {
-                android.util.Log.e(TAG, "Failed to delete pipeline cache file ${f.name}: ${e.message}")
-            }
-        }
-
-        return deleted
     }
 
     private data class GameDirectories(

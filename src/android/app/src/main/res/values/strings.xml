@@ -797,8 +797,8 @@
     <string name="game_context_clear_shader_cache">Clear Shader Cache</string>
     <string name="clearing_shader_cache">Clearing shader cache…</string>
     <string name="clear_shader_cache_confirmation">Delete the shaders cached on disk for \"%1$s\"?\n\nThey will be rebuilt automatically the next time you play. Use this if the game started crashing or freezing right after loading.</string>
-    <string name="clear_shader_cache_result">Cleared %1$d shader cache file(s)</string>
-    <string name="clear_shader_cache_none">No shader cache found for this game</string>
+    <string name="clear_shader_cache_done">Shader cache cleared</string>
+    <string name="per_game_settings">Per-Game Settings</string>
     <string name="shortcut">Shortcut</string>
     <string name="shortcut_name">Shortcut Name</string>
     <string name="edit_icon">Edit icon</string>
