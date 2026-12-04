@@ -1326,6 +1326,7 @@ static jobjectArray BuildSaveStateInfoArray(JNIEnv* env,
     const jclass savestate_info_class = IDCache::GetSavestateInfoClass();
     const auto slot_field = env->GetFieldID(savestate_info_class, "slot", "I");
     const auto date_field = env->GetFieldID(savestate_info_class, "time", "Ljava/util/Date;");
+    const auto status_field = env->GetFieldID(savestate_info_class, "status", "I");
 
     const jobjectArray array =
         env->NewObjectArray(static_cast<jsize>(savestates.size()), savestate_info_class, nullptr);
@@ -1335,6 +1336,7 @@ static jobjectArray BuildSaveStateInfoArray(JNIEnv* env,
         env->SetObjectField(object, date_field,
                             env->NewObject(date_class, date_constructor,
                                            static_cast<jlong>(savestates[i].time * 1000)));
+        env->SetIntField(object, status_field, static_cast<jint>(savestates[i].status));
 
         env->SetObjectArrayElement(array, i, object);
     }

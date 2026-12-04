@@ -1129,6 +1129,16 @@ object NativeLibrary {
     class SaveStateInfo {
         var slot = 0
         var time: Date? = null
+        // Mirrors Core::SaveStateInfo::ValidationStatus
+        var status = STATUS_OK
+
+        val isLoadable get() = status != STATUS_BUILD_MISMATCH
+
+        companion object {
+            const val STATUS_OK = 0
+            const val STATUS_REVISION_MISMATCH = 1
+            const val STATUS_BUILD_MISMATCH = 2
+        }
     }
 
     /**

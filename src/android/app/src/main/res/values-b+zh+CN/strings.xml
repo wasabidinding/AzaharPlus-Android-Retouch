@@ -861,6 +861,7 @@
     <string name="loading_save_state">正在加载存档…</string>
     <string name="game_loaded_successfully">游戏加载完成</string>
     <string name="game_ready">游戏已就绪</string>
+    <string name="auto_load_incompatible_savestate">存档来自旧版本，无法读取，已正常启动</string>
     <string name="per_game_settings">单游戏设置</string>
     <string name="game_context_clear_shader_cache">清除着色器缓存</string>
     <string name="clearing_shader_cache">正在清除着色器缓存…</string>

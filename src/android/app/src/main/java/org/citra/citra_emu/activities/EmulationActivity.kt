@@ -518,6 +518,13 @@ class EmulationActivity : AppCompatActivity() {
             }
 
             val savestates = NativeLibrary.getSavestateInfo()
+            // Saves from another build are refused by the core; skip them so the game
+            // simply boots normally instead of stopping on an error dialog.
+            if (savestates != null && savestates.isNotEmpty() && savestates.none { it.isLoadable }) {
+                emulationViewModel.setLoadingOverlayVisible(false)
+                showLoadingToast(getString(R.string.auto_load_incompatible_savestate))
+                return@launch
+            }
             if (savestates != null && savestates.isNotEmpty()) {
                 showLoadingToast(getString(R.string.loading_save_state))
 
@@ -565,7 +572,8 @@ class EmulationActivity : AppCompatActivity() {
             val savestates = NativeLibrary.getSavestateInfo()
             if (savestates != null && savestates.isNotEmpty()) {
                 // Find the newest save state by comparing timestamps
-                val newestSaveState = savestates.maxByOrNull { state: NativeLibrary.SaveStateInfo -> state.time?.time ?: 0L }
+                val newestSaveState = savestates.filter { it.isLoadable }
+                    .maxByOrNull { state: NativeLibrary.SaveStateInfo -> state.time?.time ?: 0L }
                 newestSaveState?.let { saveState ->
                     if (shouldAbortAutoLoad()) {
                         return
