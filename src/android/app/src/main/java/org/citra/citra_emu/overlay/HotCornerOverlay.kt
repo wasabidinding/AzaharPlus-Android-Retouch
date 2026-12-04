@@ -55,6 +55,24 @@ class HotCornerOverlay @JvmOverloads constructor(
     /** The on-screen controls beneath this overlay; pointers not owned by a zone go here. */
     var inputOverlay: InputOverlay? = null
 
+    /** The emulation SurfaceView; screen-layout coordinates from native code are relative to it. */
+    var emulationSurface: View? = null
+
+    private val tmpLoc = IntArray(2)
+
+    /**
+     * Offset (dx, dy) that converts a point in this overlay's coordinates into [view]'s coordinates.
+     * The views can sit at different positions (e.g. display-cutout margins applied to the input
+     * overlay and the emulation surface but not to this overlay), so this must not assume (0, 0).
+     */
+    private fun offsetTo(view: View): Pair<Float, Float> {
+        getLocationInWindow(tmpLoc)
+        val myX = tmpLoc[0]
+        val myY = tmpLoc[1]
+        view.getLocationInWindow(tmpLoc)
+        return Pair((myX - tmpLoc[0]).toFloat(), (myY - tmpLoc[1]).toFloat())
+    }
+
     /** Top-screen rect used by the last [refresh]; null when the layout wasn't available. */
     private var builtTopRect: Rect? = null
 
@@ -199,6 +217,9 @@ class HotCornerOverlay @JvmOverloads constructor(
             owned.recycle()
         }
         splitEvent(ev, forwardedPointerIds)?.let { forwarded ->
+            // Translate into the input overlay's own coordinates, as ViewGroup dispatch would.
+            val (dx, dy) = offsetTo(target)
+            forwarded.offsetLocation(dx, dy)
             target.dispatchTouchEvent(forwarded)
             forwarded.recycle()
         }
@@ -309,10 +330,16 @@ class HotCornerOverlay @JvmOverloads constructor(
             null
         } ?: return null
         if (coords.size < 8) return null
-        return Rect(
+        val rect = Rect(
             min(coords[0], coords[2]), min(coords[1], coords[3]),
             max(coords[0], coords[2]), max(coords[1], coords[3])
         )
+        // Native coordinates are relative to the emulation surface; convert to overlay coordinates.
+        emulationSurface?.let { surface ->
+            val (dx, dy) = offsetTo(surface)
+            rect.offset(-dx.toInt(), -dy.toInt())
+        }
+        return rect
     }
 
     private fun pressButton(id: Int) {
@@ -363,7 +390,9 @@ class HotCornerOverlay @JvmOverloads constructor(
         /** Whether a new pointer at (x, y) in overlay coordinates should be owned by this zone. */
         fun acceptsPointer(x: Float, y: Float): Boolean {
             if (!yieldToControls) return true
-            return inputOverlay?.isPointOverControl(x, y) != true
+            val overlay = inputOverlay ?: return true
+            val (dx, dy) = offsetTo(overlay)
+            return !overlay.isPointOverControl(x + dx, y + dy)
         }
 
         fun cancel() {

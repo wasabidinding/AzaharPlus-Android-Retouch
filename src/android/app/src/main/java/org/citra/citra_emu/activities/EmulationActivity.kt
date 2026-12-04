@@ -83,7 +83,10 @@ class EmulationActivity : AppCompatActivity() {
     lateinit var secondaryDisplayManager: SecondaryDisplay
 
     private val onShutdown = Runnable {
-        if (intent.getBooleanExtra("launchedFromShortcut", false)) {
+        // Upstream shortcuts use "launchedFromShortcut"; this fork's shortcuts use "launched_from_shortcut".
+        if (intent.getBooleanExtra("launchedFromShortcut", false) ||
+            intent.getBooleanExtra("launched_from_shortcut", false)
+        ) {
             finishAffinity()
         } else {
             this.finish()

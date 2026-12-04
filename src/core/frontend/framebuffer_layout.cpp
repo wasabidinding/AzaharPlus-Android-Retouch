@@ -377,7 +377,7 @@ FramebufferLayout CustomFrameLayout(u32 width, u32 height, bool is_swapped, bool
         std::swap(width, height);
     }
     FramebufferLayout res{
-        width, height, true, true, {}, {}, !Settings::values.upright_screen, is_portrait_mode};
+        width, height, true, true, {}, {}, !Settings::values.upright_screen};
     res.is_portrait = is_portrait_mode;
     float opacity_value = Settings::values.custom_second_layer_opacity.GetValue() / 100.0f;
 

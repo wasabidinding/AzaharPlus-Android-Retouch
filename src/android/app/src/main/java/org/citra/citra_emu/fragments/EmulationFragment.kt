@@ -293,6 +293,7 @@ class EmulationFragment :
         // Setup hot corner overlay
         binding.hotCornerOverlay.apply {
             inputOverlay = binding.surfaceInputOverlay
+            emulationSurface = binding.surfaceEmulation
             refresh()
             setOnActionListener(object : HotCornerOverlay.OnActionListener {
                 override fun onHotCornerAction(action: HotCornerSettings.HotCornerAction) {
