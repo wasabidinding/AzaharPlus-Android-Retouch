@@ -2827,14 +2827,10 @@ class EmulationFragment :
     }
 
     private fun setInsets() {
-        if (!activeSettings.get(BooleanSetting.EXPAND_TO_CUTOUT_AREA)) {
-            ViewCompat.setOnApplyWindowInsetsListener(binding.surfaceEmulation, applyCutoutInsets)
-        }
-        ViewCompat.setOnApplyWindowInsetsListener(binding.surfaceInputOverlay, applyCutoutInsets)
-        ViewCompat.setOnApplyWindowInsetsListener(
-            binding.performanceOverlayShowText,
-            applyCutoutInsets
-        )
+        // Fork: no cutout margins on the game views. This build still targets SDK 35, so the
+        // window's own cutout mode ("Expand to cutout area") decides the game area exactly as
+        // before the 2127.1 merge. Upstream's per-view margin on the input overlay (added for its
+        // SDK 37 builds) shifted every saved button layout down/right by the cutout size.
         ViewCompat.setOnApplyWindowInsetsListener(binding.inGameMenu, applyCutoutInsets)
     }
 

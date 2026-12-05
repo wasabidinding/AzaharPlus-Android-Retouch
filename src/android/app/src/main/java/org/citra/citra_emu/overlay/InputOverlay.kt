@@ -371,16 +371,10 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) :
         for (pointerIndex in pointerList) {
             val pointerId = event.getPointerId(pointerIndex)
 
-            var xPosition = event.getX(pointerIndex).toInt()
-            var yPosition = event.getY(pointerIndex).toInt()
-
-            if (CitraSettings.activeSettings.get(BooleanSetting.EXPAND_TO_CUTOUT_AREA)) {
-                val cutout = ViewCompat.getRootWindowInsets(this)?.displayCutout
-                val marginsX = (cutout?.safeInsetLeft?.plus(cutout.safeInsetRight)) ?: 0
-                val marginsY = (cutout?.safeInsetTop?.plus(cutout.safeInsetBottom)) ?: 0
-                xPosition += marginsX
-                yPosition += marginsY
-            }
+            // The overlay and the emulation surface share one origin (see
+            // EmulationFragment.setInsets), so no cutout compensation is needed here.
+            val xPosition = event.getX(pointerIndex).toInt()
+            val yPosition = event.getY(pointerIndex).toInt()
 
             var hasActiveButtons = false
             for (button in overlayButtons) {
