@@ -106,6 +106,9 @@ class EmulationActivity : AppCompatActivity() {
     @Volatile
     private var autoResumeCancelled = false
     private var lastAutoSaveSuccessMs: Long = 0L
+
+    // Set once the startup auto-load has been scheduled for the current boot.
+    private var autoLoadScheduled = false
     private var lastAutoSaveFailureMs: Long = 0L
     private val autoSaveThrottleMs = 2000L
     private val autoSaveFailureBackoffMs = 1000L
@@ -228,6 +231,7 @@ class EmulationActivity : AppCompatActivity() {
         isRotationBlocked = true
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
         emulationViewModel.setEmulationStarted(false)
+        autoLoadScheduled = false
 
         processGame = GameHelper.getGameFromIntent(this, intent)
         val game = processGame
@@ -506,7 +510,16 @@ class EmulationActivity : AppCompatActivity() {
             isRotationBlocked = false
             applyOrientationSettings()
         }
-        
+
+        // The core reports "shader cache loaded" again whenever the running title switches (which
+        // happens right after boot for some games), so this runs more than once per boot. A second
+        // auto-load then hits the first one still pending and stops on "A pending save state
+        // operation has not finished yet". Only auto-load once per boot.
+        if (autoLoadScheduled) {
+            return
+        }
+        autoLoadScheduled = true
+
         // 显示游戏加载完成提示
         // 检查是否有存档需要加载
         lifecycleScope.launch {
@@ -774,8 +787,9 @@ class EmulationActivity : AppCompatActivity() {
         // SDR white (17/16 * 5/4), so request exactly that much extended range.
         private const val LCD_PEAK_HEADROOM = 1.33f
 
-        // Upper bound for a blocking auto-save; a normal save finishes within a frame or two.
-        private const val AUTO_SAVE_TIMEOUT_MS = 2000
+        // Upper bound for a blocking auto-save. Writing a state can take ~2 s for larger games;
+        // if this runs out while pausing, the paused emulation thread still finishes the save.
+        private const val AUTO_SAVE_TIMEOUT_MS = 4500
 
         fun isRunning(): Boolean = instance?.isEmulationRunning ?: false
     }
