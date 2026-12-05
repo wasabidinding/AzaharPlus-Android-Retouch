@@ -20,6 +20,7 @@
 #include "jni/emu_window/emu_window_gl.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_base.h"
+#include "video_core/renderer_opengl/gl_texture_mailbox.h"
 
 static constexpr std::array<EGLint, 15> egl_attribs{EGL_SURFACE_TYPE,
                                                     EGL_WINDOW_BIT,
@@ -244,6 +245,8 @@ bool EmuWindow_Android_OpenGL::CreateWindowSurface() {
     // Only the primary window's scRGB surface drives HDR; expose the outcome to the JNI query.
     if (!is_secondary) {
         g_gl_hdr_surface_present = scrgb_ok && egl_surface != EGL_NO_SURFACE;
+        // Keep HDR highlights (> 1.0) through the offscreen frames the present thread blits.
+        OpenGL::OGLTextureMailbox::SetHalfFloatFrames(g_gl_hdr_surface_present.load());
         if (egl_hdr_requested) {
             LOG_INFO(Frontend, "HDR: primary scRGB surface present={}",
                      g_gl_hdr_surface_present.load());
@@ -285,6 +288,11 @@ void EmuWindow_Android_OpenGL::DestroyContext() {
     }
     egl_context = EGL_NO_CONTEXT;
     egl_display = EGL_NO_DISPLAY;
+    // The OpenGL session is over; don't let a later (e.g. Vulkan) game inherit the HDR state.
+    if (!is_secondary) {
+        g_gl_hdr_surface_present = false;
+        OpenGL::OGLTextureMailbox::SetHalfFloatFrames(false);
+    }
 }
 
 std::unique_ptr<Frontend::GraphicsContext> EmuWindow_Android_OpenGL::CreateSharedContext() const {

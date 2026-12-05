@@ -344,6 +344,16 @@ void System::NotifyPendingWork() {
     pending_work_event.Set();
 }
 
+bool System::IsSaveStatePending() {
+    {
+        std::scoped_lock lock{signal_mutex};
+        if (current_signal == Signal::Save) {
+            return true;
+        }
+    }
+    return save_state_request_status == SaveStateStatus::SAVING;
+}
+
 bool System::SendSignal(System::Signal signal, u32 param) {
     std::scoped_lock lock{signal_mutex};
     if (current_signal != signal && current_signal != Signal::None) {

@@ -140,8 +140,16 @@ class AboutGameBottomSheet : BottomSheetDialogFragment() {
                 val shouldCompress = !game.isCompressed
                 val recommendedExt = NativeLibrary.getRecommendedExtension(game.path, shouldCompress)
                 val baseName = game.filename.substringBeforeLast('.')
-                // Trigger compress/decompress via the hosting activity/fragment
-                Toast.makeText(requireContext(), getString(if (shouldCompress) R.string.compress else R.string.decompress) + ": $baseName.$recommendedExt", Toast.LENGTH_SHORT).show()
+                // The game list (GamesFragment / SearchFragment) owns the file picker and runs the
+                // actual compression; hand the request over through the activity's fragment manager.
+                parentFragmentManager.setFragmentResult(
+                    REQUEST_COMPRESS,
+                    Bundle().apply {
+                        putString(KEY_INPUT_PATH, game.path)
+                        putString(KEY_SUGGESTED_NAME, "$baseName.$recommendedExt")
+                        putBoolean(KEY_SHOULD_COMPRESS, shouldCompress)
+                    }
+                )
                 dismissAllowingStateLoss()
             }
         }
@@ -336,14 +344,21 @@ class AboutGameBottomSheet : BottomSheetDialogFragment() {
                 return@setOnMenuItemClickListener true
             }
 
+            // Grab UI-thread objects now: uninstallAction runs on a background (IO) thread.
+            val gamesViewModel = ViewModelProvider(requireActivity())[GamesViewModel::class.java]
+            val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
             val uninstallAction: () -> Unit = {
                 when (menuItem.itemId) {
                     R.id.game_context_uninstall -> NativeLibrary.uninstallTitle(titleId, game.mediaType)
                     R.id.game_context_uninstall_dlc -> NativeLibrary.uninstallTitle(dlcTitleId, Game.MediaType.SDMC)
                     R.id.game_context_uninstall_updates -> NativeLibrary.uninstallTitle(updateTitleId, Game.MediaType.SDMC)
                 }
-                ViewModelProvider(requireActivity())[GamesViewModel::class.java].reloadGames(true)
-                dismissAllowingStateLoss()
+                mainHandler.post {
+                    gamesViewModel.reloadGames(true)
+                    if (isAdded) {
+                        dismissAllowingStateLoss()
+                    }
+                }
             }
 
             if (menuItem.itemId in listOf(R.id.game_context_uninstall, R.id.game_context_uninstall_dlc, R.id.game_context_uninstall_updates)) {
@@ -458,6 +473,12 @@ class AboutGameBottomSheet : BottomSheetDialogFragment() {
 
     companion object {
         const val TAG = "AboutGameBottomSheet"
+
+        /** Fragment-result request sent to the game list to compress or decompress a ROM. */
+        const val REQUEST_COMPRESS = "about_game_compress"
+        const val KEY_INPUT_PATH = "input_path"
+        const val KEY_SUGGESTED_NAME = "suggested_name"
+        const val KEY_SHOULD_COMPRESS = "should_compress"
         private const val ARG_GAME = "arg_game"
 
         fun newInstance(game: Game): AboutGameBottomSheet {

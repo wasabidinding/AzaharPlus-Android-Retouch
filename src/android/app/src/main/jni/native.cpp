@@ -107,6 +107,25 @@ std::mutex paused_mutex;
 std::mutex running_mutex;
 std::condition_variable running_cv;
 
+// Fork: blocking auto-save (see saveStateBlocking). save_in_flight is set and cleared under
+// save_mutex so the emulation thread can't miss or prematurely finish a request.
+std::atomic<bool> save_in_flight{false};
+std::atomic<bool> save_failed{false};
+std::mutex save_mutex;
+std::condition_variable save_cv;
+
+static void FinishSaveIfDone(Core::System& system, bool failed) {
+    if (!save_in_flight) {
+        return;
+    }
+    std::scoped_lock lock{save_mutex};
+    if (save_in_flight && (failed || !system.IsSaveStatePending())) {
+        save_failed = failed;
+        save_in_flight = false;
+        save_cv.notify_all();
+    }
+}
+
 // Guards the lifetime of s_surface/s_secondary_surface and the (re)creation of the
 // EmuWindow_Android and renderer objects that consume them. Android may destroy or replace the
 // Surface passed to us (on rotation, or if the fragment hosting the SurfaceView is torn
@@ -402,8 +421,11 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
 
     // Start running emulation
     while (!stop_run) {
-        if (!pause_emulation) {
+        // Keep running while paused if a blocking save is still waiting to be written, so an
+        // auto-save requested right before pausing isn't silently dropped.
+        if (!pause_emulation || save_in_flight) {
             const auto result = system.RunLoop();
+            FinishSaveIfDone(system, result == Core::System::ResultStatus::ErrorSavestate);
             if (result == Core::System::ResultStatus::Success) {
                 continue;
             }
@@ -430,7 +452,8 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
             Settings::values.volume = 0;
 
             std::unique_lock pause_lock{paused_mutex};
-            running_cv.wait(pause_lock, [] { return !pause_emulation || stop_run; });
+            running_cv.wait(pause_lock,
+                            [] { return !pause_emulation || stop_run || save_in_flight; });
             window->PollEvents();
         }
     }
@@ -1379,6 +1402,34 @@ jobjectArray Java_org_citra_citra_1emu_NativeLibrary_getAutoSaveBackups(
 void Java_org_citra_citra_1emu_NativeLibrary_saveState([[maybe_unused]] JNIEnv* env,
                                                        [[maybe_unused]] jobject obj, jint slot) {
     Core::System::GetInstance().SendSignal(Core::System::Signal::Save, slot);
+}
+
+jboolean Java_org_citra_citra_1emu_NativeLibrary_saveStateBlocking([[maybe_unused]] JNIEnv* env,
+                                                                [[maybe_unused]] jobject obj,
+                                                                jint slot, jint timeout_ms) {
+    if (stop_run) {
+        return JNI_FALSE;
+    }
+    {
+        std::scoped_lock lock{save_mutex};
+        if (save_in_flight) {
+            return JNI_FALSE; // Another blocking save is still running.
+        }
+        if (!Core::System::GetInstance().SendSignal(Core::System::Signal::Save,
+                                                    static_cast<u32>(slot))) {
+            return JNI_FALSE;
+        }
+        save_failed = false;
+        save_in_flight = true;
+    }
+    // Wake the emulation thread if it is paused, without racing its wait predicate.
+    { std::scoped_lock pause_lock{paused_mutex}; }
+    running_cv.notify_all();
+
+    std::unique_lock lock{save_mutex};
+    const bool done = save_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                                       [] { return !save_in_flight || stop_run; });
+    return (done && !save_in_flight && !save_failed) ? JNI_TRUE : JNI_FALSE;
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_loadState([[maybe_unused]] JNIEnv* env,

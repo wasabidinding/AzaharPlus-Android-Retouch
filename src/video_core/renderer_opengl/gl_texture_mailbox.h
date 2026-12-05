@@ -40,6 +40,10 @@ constexpr std::size_t SWAP_CHAIN_SIZE = 9;
 class OGLTextureMailbox : public Frontend::TextureMailbox {
 public:
     explicit OGLTextureMailbox(bool has_debug_tool = false);
+
+    /// Fork (Android HDR): allocate render frames as RGBA16F so values above 1.0 written by the
+    /// LCD present shader survive to an FP16/scRGB window surface instead of being clamped.
+    static void SetHalfFloatFrames(bool enabled);
     ~OGLTextureMailbox() override;
 
     void ReloadPresentFrame(Frontend::Frame* frame, u32 height, u32 width) override;

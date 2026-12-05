@@ -720,6 +720,12 @@ object NativeLibrary {
 
     external fun saveState(slot: Int)
 
+    /**
+     * Saves to [slot] and waits until the file is written (or [timeoutMs] passes).
+     * Works even if emulation is paused right after. Returns true only on a confirmed save.
+     */
+    external fun saveStateBlocking(slot: Int, timeoutMs: Int): Boolean
+
     fun loadStateIfAvailable(slot: Int): Boolean {
         var available = false
         getSavestateInfo()?.forEach {

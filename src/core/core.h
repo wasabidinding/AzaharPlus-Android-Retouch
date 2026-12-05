@@ -165,6 +165,10 @@ public:
 
     bool SendSignal(Signal signal, u32 param = 0);
 
+    /// Fork: true while a Save signal is queued or a requested save has not been written yet.
+    /// Call only from the emulation (core loop) thread.
+    bool IsSaveStatePending();
+
     /// Request reset of the system
     void RequestReset(const std::string& chainload = "", std::optional<u8> mem_mode = {}) {
         m_chainloadpath = chainload;

@@ -48,7 +48,13 @@ object LastPlayedGameManager {
         if (!saved.isInstalled) {
             val uri = Uri.parse(saved.path)
             val exists = try {
-                DocumentFile.fromSingleUri(CitraApplication.appContext, uri)?.exists() == true
+                // Same check as GameAdapter.gameExists(): Vanilla builds store storage ROMs as
+                // "!/path" native paths, which DocumentFile cannot resolve.
+                if (BuildUtil.isGooglePlayBuild || FileUtil.isNativePath(saved.path)) {
+                    DocumentFile.fromSingleUri(CitraApplication.appContext, uri)?.exists() == true
+                } else {
+                    NativeLibrary.nativeFileExists(NativeLibrary.getNativePath(uri))
+                }
             } catch (_: Exception) {
                 false
             }

@@ -103,6 +103,20 @@ class SearchFragment : Fragment() {
 
         )
 
+        // Compress/decompress requests from the game details sheet (AboutGameBottomSheet).
+        requireActivity().supportFragmentManager.setFragmentResultListener(
+            AboutGameBottomSheet.REQUEST_COMPRESS,
+            viewLifecycleOwner
+        ) { _, result ->
+            val inputPath = result.getString(AboutGameBottomSheet.KEY_INPUT_PATH)
+                ?: return@setFragmentResultListener
+            val suggestedName = result.getString(AboutGameBottomSheet.KEY_SUGGESTED_NAME)
+                ?: return@setFragmentResultListener
+            pendingCompressInvocation = inputPath
+            shouldCompress = result.getBoolean(AboutGameBottomSheet.KEY_SHOULD_COMPRESS, true)
+            onCompressDecompressLauncher.launch(suggestedName)
+        }
+
         binding.gridGamesSearch.apply {
             layoutManager = GridLayoutManager(
                 requireContext(),

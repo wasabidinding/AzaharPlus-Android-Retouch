@@ -407,7 +407,13 @@ class EmulationActivity : AppCompatActivity() {
 
         val slotForAutoSave = NativeLibrary.AUTO_SAVE_SLOT
         try {
-            NativeLibrary.saveState(slotForAutoSave)
+            // Blocking: the callers pause or close the game right after this returns, and an
+            // async save signal would be dropped before the emulation loop handled it.
+            if (!NativeLibrary.saveStateBlocking(slotForAutoSave, AUTO_SAVE_TIMEOUT_MS)) {
+                lastAutoSaveFailureMs = SystemClock.uptimeMillis()
+                Log.error("[EmulationActivity] Auto-save from $source did not complete")
+                return false
+            }
             lastAutoSaveSuccessMs = SystemClock.uptimeMillis()
             Log.debug("[EmulationActivity] Auto-saved state from $source (slot $slotForAutoSave)")
             return true
@@ -767,6 +773,9 @@ class EmulationActivity : AppCompatActivity() {
         // Peak HDR headroom for the LCD shader: its bright-phase modulation tops out at ~1.33x
         // SDR white (17/16 * 5/4), so request exactly that much extended range.
         private const val LCD_PEAK_HEADROOM = 1.33f
+
+        // Upper bound for a blocking auto-save; a normal save finishes within a frame or two.
+        private const val AUTO_SAVE_TIMEOUT_MS = 2000
 
         fun isRunning(): Boolean = instance?.isEmulationRunning ?: false
     }

@@ -2,11 +2,19 @@
 // Licensed under GPLv2 or any later version
 // Refer to the misc/licenses/gplv2.txt file included.
 
+#include <atomic>
+
 #include "common/logging/log.h"
 #include "video_core/renderer_opengl/gl_state.h"
 #include "video_core/renderer_opengl/gl_texture_mailbox.h"
 
 namespace OpenGL {
+
+static std::atomic<bool> s_half_float_frames{false};
+
+void OGLTextureMailbox::SetHalfFloatFrames(bool enabled) {
+    s_half_float_frames = enabled;
+}
 
 OGLTextureMailbox::OGLTextureMailbox(bool has_debug_tool_) : has_debug_tool{has_debug_tool_} {
     for (auto& frame : swap_chain) {
@@ -48,7 +56,8 @@ void OGLTextureMailbox::ReloadRenderFrame(Frontend::Frame* frame, u32 width, u32
     frame->color.Create();
     state.renderbuffer = frame->color.handle;
     state.Apply();
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, width, height);
+    bool half_float = s_half_float_frames.load();
+    glRenderbufferStorage(GL_RENDERBUFFER, half_float ? GL_RGBA16F : GL_RGBA8, width, height);
 
     // Recreate the FBO for the render target
     frame->render.Release();
@@ -58,6 +67,15 @@ void OGLTextureMailbox::ReloadRenderFrame(Frontend::Frame* frame, u32 width, u32
     state.Apply();
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
                               frame->color.handle);
+    if (half_float && glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        // Half-float color buffers aren't renderable on this driver; fall back to 8-bit.
+        LOG_WARNING(Render_OpenGL, "RGBA16F render frame unsupported, falling back to RGBA8");
+        half_float = false;
+        glBindRenderbuffer(GL_RENDERBUFFER, frame->color.handle);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, width, height);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
+                                  frame->color.handle);
+    }
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         LOG_CRITICAL(Render_OpenGL, "Failed to recreate render FBO!");
     }

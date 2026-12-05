@@ -134,6 +134,14 @@ class InputOverlayDrawableButton(
         return false
     }
 
+    /** Drops any press/tracking state without haptics (used when drag-select takes the pointer). */
+    fun forceRelease() {
+        pressedState = false
+        isMotionFirstButton = false
+        trackId = -1
+        longPressTriggered = false
+    }
+
     private fun buttonDown(firstBtn: Boolean, pointerId: Int, overlay: InputOverlay) {
         pressedState = true
         isMotionFirstButton = firstBtn

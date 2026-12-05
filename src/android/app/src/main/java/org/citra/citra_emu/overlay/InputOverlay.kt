@@ -152,6 +152,24 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) :
         longPressHandler.postDelayed(longPressRunnable!!, LONG_PRESS_THRESHOLD_MS)
     }
 
+    /**
+     * Leaves drag-select mode and releases the Quick Save/Load button that started it, so the
+     * button doesn't stay pressed and keep claiming the pointer id for the next touch.
+     */
+    private fun endDragSelect() {
+        overlayButtons.firstOrNull { it.trackId == dragSelectPointerId }?.let { button ->
+            button.forceRelease()
+            NativeLibrary.onGamePadEvent(
+                NativeLibrary.TOUCHSCREEN_DEVICE,
+                button.id,
+                NativeLibrary.ButtonState.RELEASED
+            )
+        }
+        dragSelectActive = false
+        dragSelectPointerId = -1
+        invalidate()
+    }
+
     private fun cancelPendingLongPress() {
         longPressRunnable?.let { longPressHandler.removeCallbacks(it) }
         longPressRunnable = null
@@ -294,6 +312,15 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) :
             requestUnbufferedDispatch(event)
         }
 
+        // A cancelled gesture (system gesture, focus change) must not leave a long press pending or
+        // drag-select mode stuck on; the slot popup itself stays open and can still be tapped.
+        if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            cancelPendingLongPress()
+            if (dragSelectActive) {
+                endDragSelect()
+            }
+        }
+
         // Intercept drag-select events when popup is active
         if (dragSelectActive) {
             val motionAction = event.action and MotionEvent.ACTION_MASK
@@ -319,8 +346,7 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) :
                     val screenX = location[0] + event.getX(pointerIndex).toInt()
                     val screenY = location[1] + event.getY(pointerIndex).toInt()
                     longPressListener?.onSaveSlotDragRelease(screenX, screenY)
-                    dragSelectActive = false
-                    dragSelectPointerId = -1
+                    endDragSelect()
                     return true
                 }
             }

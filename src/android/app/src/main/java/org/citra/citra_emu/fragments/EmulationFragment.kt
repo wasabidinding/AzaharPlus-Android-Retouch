@@ -2417,7 +2417,8 @@ class EmulationFragment :
             var defaultValue = true
             when (i) {
                 // TODO: Remove these magic numbers
-                6, 7, 12, 13, 14, 15, 16, 17, 18, 19 -> defaultValue = false
+                // 16-18 (Quick Save, Quick Load, Menu) are shown by default, see InputOverlay
+                6, 7, 12, 13, 14, 15, 19 -> defaultValue = false
             }
             enabledButtons[i] = overlayPreferences.getBoolean("buttonToggle$i", defaultValue)
         }

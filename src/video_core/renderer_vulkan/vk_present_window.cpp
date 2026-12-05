@@ -461,6 +461,15 @@ void PresentWindow::PresentLastFrame() {
     constexpr u64 acquire_timeout_ns = 100'000'000; // 100 ms
     constexpr u64 fence_timeout_ns = 1'000'000'000; // 1 s
 
+    // The frame's command buffer and fence were used by its previous presentation; make sure
+    // that has fully completed before reusing them. This must happen before acquiring a swapchain
+    // image: bailing out after a successful acquire would leave that image unpresented and its
+    // acquire semaphore signaled.
+    if (!WaitPresentDone(frame, fence_timeout_ns)) {
+        LOG_WARNING(Render_Vulkan, "Timed out waiting for previous present of retained frame");
+        return;
+    }
+
     if (HasPendingSurface()) {
         RecreateSwapchain(frame->width, frame->height, false);
     }
@@ -480,14 +489,8 @@ void PresentWindow::PresentLastFrame() {
         }
     }
 
-    // The frame's command buffer and fence were used by its previous presentation;
-    // make sure that has fully completed before reusing them.
-    if (!WaitPresentDone(frame, fence_timeout_ns)) {
-        LOG_WARNING(Render_Vulkan, "Timed out waiting for previous present of retained frame");
-        return;
-    }
+    // Only reset the fence once an image is in hand and the submit below will signal it again.
     instance.GetDevice().resetFences(frame->present_done);
-
     SubmitToSwapchain(frame, false);
 }
 
