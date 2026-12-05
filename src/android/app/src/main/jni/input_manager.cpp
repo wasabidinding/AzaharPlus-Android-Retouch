@@ -321,6 +321,10 @@ NDKMotionFactory* NDKMotionHandler() {
 }
 
 void Init() {
+    // A previous session that failed to load returns before Shutdown() runs, leaving the old
+    // factories registered; RegisterFactory then keeps the stale ones and every on-screen button
+    // press goes to a factory nothing listens to. Clear them first.
+    Shutdown();
     button = std::make_shared<ButtonFactory>();
     analog = std::make_shared<AnalogFactory>();
     motion = std::make_shared<NDKMotionFactory>();

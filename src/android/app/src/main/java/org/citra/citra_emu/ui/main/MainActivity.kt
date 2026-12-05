@@ -443,7 +443,10 @@ class MainActivity :
 
         val lastGame = LastPlayedGameManager.resolveLaunchableGame() ?: return false
         try {
-            startActivity(lastGame.launchIntent)
+            // Pass the saved Game itself, exactly like launching from the game list does. Without
+            // it EmulationActivity rebuilds the game from the intent URI (file descriptor /
+            // native-path handling added upstream), which fails to load at cold start.
+            startActivity(lastGame.launchIntent.apply { putExtra("game", lastGame) })
         } catch (_: Exception) {
             LastPlayedGameManager.clear()
             return false

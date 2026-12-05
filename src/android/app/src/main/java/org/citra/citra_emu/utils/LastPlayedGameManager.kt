@@ -16,6 +16,11 @@ object LastPlayedGameManager {
     private val json get() = Json
 
     fun save(game: Game) {
+        // A file-descriptor path (game opened from a file manager / share) can't be reopened
+        // after the app restarts; keep the previous last-played game instead.
+        if (game.path.startsWith("fd://")) {
+            return
+        }
         val prefs = PreferenceManager.getDefaultSharedPreferences(CitraApplication.appContext)
         try {
             val payload = json.encodeToString(game)
