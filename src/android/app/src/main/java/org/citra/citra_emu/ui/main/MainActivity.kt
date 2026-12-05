@@ -45,6 +45,7 @@ import com.google.android.material.color.MaterialColors
 import com.google.android.material.navigation.NavigationBarView
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.citra.citra_emu.BuildConfig
 import org.citra.citra_emu.NativeLibrary
@@ -442,14 +443,21 @@ class MainActivity :
         }
 
         val lastGame = LastPlayedGameManager.resolveLaunchableGame() ?: return false
-        try {
-            // Pass the saved Game itself, exactly like launching from the game list does. Without
-            // it EmulationActivity rebuilds the game from the intent URI (file descriptor /
-            // native-path handling added upstream), which fails to load at cold start.
-            startActivity(lastGame.launchIntent.apply { putExtra("game", lastGame) })
-        } catch (_: Exception) {
-            LastPlayedGameManager.clear()
-            return false
+
+        // Wait for the first game-library scan before booting. The scan registers .cia/.cci files
+        // with the core (AzaharPlus boots CIAs straight from that registry); booting before it
+        // finishes fails with "Failed to obtain loader" (shown as "Invalid application format"),
+        // and booting during it would touch that registry from two threads at once.
+        // Touching gamesViewModel here starts the scan if it hasn't started yet.
+        val scan = gamesViewModel.isReloading
+        lifecycleScope.launch {
+            scan.first { !it }
+            try {
+                // Pass the saved Game itself, exactly like launching from the game list does.
+                startActivity(lastGame.launchIntent.apply { putExtra("game", lastGame) })
+            } catch (_: Exception) {
+                LastPlayedGameManager.clear()
+            }
         }
         return true
     }
