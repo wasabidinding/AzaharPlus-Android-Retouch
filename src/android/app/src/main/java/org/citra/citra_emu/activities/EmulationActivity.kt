@@ -70,6 +70,7 @@ import org.citra.citra_emu.utils.ThemeUtil
 import org.citra.citra_emu.utils.LastPlayedGameManager
 import org.citra.citra_emu.viewmodel.EmulationViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,6 +110,10 @@ class EmulationActivity : AppCompatActivity() {
 
     // Set once the startup auto-load has been scheduled for the current boot.
     private var autoLoadScheduled = false
+
+    // The startup auto-load coroutine. While it runs, rotation stays locked: loading a state
+    // rebuilds the renderer and reloads shaders, and rotating then freezes or blacks the screen.
+    private var autoLoadJob: Job? = null
     private var lastAutoSaveFailureMs: Long = 0L
     private val autoSaveThrottleMs = 2000L
     private val autoSaveFailureBackoffMs = 1000L
@@ -233,6 +238,8 @@ class EmulationActivity : AppCompatActivity() {
         isRotationBlocked = true
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
         emulationViewModel.setEmulationStarted(false)
+        autoLoadJob?.cancel()
+        autoLoadJob = null
         autoLoadScheduled = false
 
         processGame = GameHelper.getGameFromIntent(this, intent)
@@ -327,9 +334,11 @@ class EmulationActivity : AppCompatActivity() {
     override fun onResume() {
         enableFullscreenImmersive()
         if (isEmulationReady) {
-            // If emulation is ready then unblock rotation
-            isRotationBlocked = false
-            applyOrientationSettings()
+            // If emulation is ready then unblock rotation, unless the startup save is still loading
+            if (autoLoadJob == null) {
+                isRotationBlocked = false
+                applyOrientationSettings()
+            }
             emulationViewModel.setEmulationStarted(true)
         } else {
             if (!isRotationBlocked) {
@@ -508,69 +517,101 @@ class EmulationActivity : AppCompatActivity() {
         autoResumeCancelled = false
         emulationViewModel.setEmulationStarted(true) // 立即设置，不延迟游戏启动
         isEmulationReady = true
-        if (isRotationBlocked) {
-            isRotationBlocked = false
-            applyOrientationSettings()
-        }
 
         // The core reports "shader cache loaded" again whenever the running title switches (which
         // happens right after boot for some games), so this runs more than once per boot. A second
         // auto-load then hits the first one still pending and stops on "A pending save state
         // operation has not finished yet". Only auto-load once per boot.
         if (autoLoadScheduled) {
+            if (autoLoadJob == null) {
+                unblockRotation()
+            }
             return
         }
         autoLoadScheduled = true
 
         // 显示游戏加载完成提示
         // 检查是否有存档需要加载
-        lifecycleScope.launch {
-            delay(1000)
+        autoLoadJob = lifecycleScope.launch {
+            try {
+                runStartupAutoLoad()
+            } finally {
+                // Only the current boot's job may unlock rotation (a relaunch cancels the old one).
+                if (autoLoadJob === coroutineContext[Job]) {
+                    autoLoadJob = null
+                    if (!isDestroyed) {
+                        unblockRotation()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun unblockRotation() {
+        if (isRotationBlocked) {
+            isRotationBlocked = false
+            applyOrientationSettings()
+        }
+    }
+
+    // Waits until the core has finished a requested save-state load (bounded, so a stuck or
+    // paused load can't keep rotation locked forever).
+    private suspend fun waitForSaveStateLoad() {
+        val deadline = SystemClock.uptimeMillis() + AUTO_LOAD_WAIT_TIMEOUT_MS
+        while (NativeLibrary.isLoadStateInFlight() && SystemClock.uptimeMillis() < deadline) {
+            delay(100)
+        }
+    }
+
+    private suspend fun runStartupAutoLoad() {
+        delay(1000)
+        if (shouldAbortAutoLoad()) {
+            return
+        }
+
+        val preferences = PreferenceManager.getDefaultSharedPreferences(CitraApplication.appContext)
+        val currentGame = emulationFragment.getCurrentGame()
+        val autoLoadStateKey = "auto_load_state_${currentGame.titleId}"
+        val isAutoLoadEnabled = preferences.getBoolean(autoLoadStateKey, true)
+
+        if (!isAutoLoadEnabled || autoResumeCancelled) {
+            emulationViewModel.setLoadingOverlayVisible(false)
+            showLoadingToast(getString(R.string.game_ready))
+            return
+        }
+
+        val savestates = NativeLibrary.getSavestateInfo()
+        // Saves from another build are refused by the core; skip them so the game
+        // simply boots normally instead of stopping on an error dialog.
+        if (savestates != null && savestates.isNotEmpty() && savestates.none { it.isLoadable }) {
+            emulationViewModel.setLoadingOverlayVisible(false)
+            showLoadingToast(getString(R.string.auto_load_incompatible_savestate))
+            return
+        }
+        if (savestates != null && savestates.isNotEmpty()) {
+            showLoadingToast(getString(R.string.loading_save_state))
+
+            delay(500)
             if (shouldAbortAutoLoad()) {
-                return@launch
+                return
             }
 
-            val preferences = PreferenceManager.getDefaultSharedPreferences(CitraApplication.appContext)
-            val currentGame = emulationFragment.getCurrentGame()
-            val autoLoadStateKey = "auto_load_state_${currentGame.titleId}"
-            val isAutoLoadEnabled = preferences.getBoolean(autoLoadStateKey, true)
-
-            if (!isAutoLoadEnabled || autoResumeCancelled) {
-                emulationViewModel.setLoadingOverlayVisible(false)
-                showLoadingToast(getString(R.string.game_ready))
-                return@launch
+            withContext(Dispatchers.Default) {
+                autoLoadNewestSaveState()
             }
 
-            val savestates = NativeLibrary.getSavestateInfo()
-            // Saves from another build are refused by the core; skip them so the game
-            // simply boots normally instead of stopping on an error dialog.
-            if (savestates != null && savestates.isNotEmpty() && savestates.none { it.isLoadable }) {
-                emulationViewModel.setLoadingOverlayVisible(false)
-                showLoadingToast(getString(R.string.auto_load_incompatible_savestate))
-                return@launch
+            // Keep the loading screen (and the rotation lock) until the load is really done,
+            // then give the first frame a moment to land.
+            waitForSaveStateLoad()
+            delay(500)
+            if (shouldAbortAutoLoad()) {
+                return
             }
-            if (savestates != null && savestates.isNotEmpty()) {
-                showLoadingToast(getString(R.string.loading_save_state))
 
-                delay(500)
-                if (shouldAbortAutoLoad()) {
-                    return@launch
-                }
-
-                withContext(Dispatchers.Default) {
-                    autoLoadNewestSaveState()
-                }
-
-                delay(1000)
-                if (shouldAbortAutoLoad()) {
-                    return@launch
-                }
-
-                emulationViewModel.setLoadingOverlayVisible(false)
-            } else {
-                emulationViewModel.setLoadingOverlayVisible(false)
-                showLoadingToast(getString(R.string.game_ready))
-            }
+            emulationViewModel.setLoadingOverlayVisible(false)
+        } else {
+            emulationViewModel.setLoadingOverlayVisible(false)
+            showLoadingToast(getString(R.string.game_ready))
         }
     }
 
@@ -792,6 +833,9 @@ class EmulationActivity : AppCompatActivity() {
         // Upper bound for a blocking auto-save. Writing a state can take ~2 s for larger games;
         // if this runs out while pausing, the paused emulation thread still finishes the save.
         private const val AUTO_SAVE_TIMEOUT_MS = 4500
+
+        // Upper bound for waiting on the startup save-state load before unlocking rotation.
+        private const val AUTO_LOAD_WAIT_TIMEOUT_MS = 20_000L
 
         fun isRunning(): Boolean = instance?.isEmulationRunning ?: false
     }

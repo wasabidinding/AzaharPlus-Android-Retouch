@@ -114,6 +114,12 @@ std::atomic<bool> save_failed{false};
 std::mutex save_mutex;
 std::condition_variable save_cv;
 
+// Fork: true from loadState() until the emulation thread has finished that load. Loading a state
+// rebuilds the renderer under surface_mutex, so the frontend keeps rotation locked meanwhile.
+// load_init_seen marks that the load reached System::Init (which runs inside RunLoop).
+std::atomic<bool> load_in_flight{false};
+std::atomic<bool> load_init_seen{false};
+
 static void FinishSaveIfDone(Core::System& system, bool failed) {
     if (!save_in_flight) {
         return;
@@ -303,6 +309,9 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
                 wait_lock.release();
             }
         } else {
+            if (load_in_flight) {
+                load_init_seen = true;
+            }
             surface_mutex.unlock();
         }
     });
@@ -411,7 +420,11 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
 
     LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Complete, 0, 0, "");
 
-    SCOPE_EXIT({ TryShutdown(); });
+    SCOPE_EXIT({
+        load_in_flight = false;
+        load_init_seen = false;
+        TryShutdown();
+    });
 
     if (opengl_windows) {
         present_thread = std::jthread(PresentLoop);
@@ -426,6 +439,13 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
         if (!pause_emulation || save_in_flight) {
             const auto result = system.RunLoop();
             FinishSaveIfDone(system, result == Core::System::ResultStatus::ErrorSavestate);
+            // A load runs entirely inside one RunLoop call; it is over once Init was seen or
+            // the loop reported an error (e.g. the load was refused).
+            if (load_in_flight &&
+                (load_init_seen || result != Core::System::ResultStatus::Success)) {
+                load_init_seen = false;
+                load_in_flight = false;
+            }
             if (result == Core::System::ResultStatus::Success) {
                 continue;
             }
@@ -1434,7 +1454,18 @@ jboolean Java_org_citra_citra_1emu_NativeLibrary_saveStateBlocking([[maybe_unuse
 
 void Java_org_citra_citra_1emu_NativeLibrary_loadState([[maybe_unused]] JNIEnv* env,
                                                        [[maybe_unused]] jobject obj, jint slot) {
-    Core::System::GetInstance().SendSignal(Core::System::Signal::Load, slot);
+    // Raised before the signal so the emulation thread can't finish the load before we mark it.
+    load_init_seen = false;
+    load_in_flight = !stop_run;
+    if (!Core::System::GetInstance().SendSignal(Core::System::Signal::Load,
+                                                static_cast<u32>(slot))) {
+        load_in_flight = false;
+    }
+}
+
+jboolean Java_org_citra_citra_1emu_NativeLibrary_isLoadStateInFlight(
+    [[maybe_unused]] JNIEnv* env, [[maybe_unused]] jobject obj) {
+    return load_in_flight ? JNI_TRUE : JNI_FALSE;
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_logDeviceInfo([[maybe_unused]] JNIEnv* env,

@@ -743,6 +743,9 @@ object NativeLibrary {
 
     external fun loadState(slot: Int)
 
+    /** True while a loadState() request is still being processed by the emulation thread. */
+    external fun isLoadStateInFlight(): Boolean
+
     /**
      * Logs the Citra version, Android version and, CPU.
      */
