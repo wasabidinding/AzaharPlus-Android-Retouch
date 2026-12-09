@@ -30,6 +30,7 @@ import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavOptions
 import androidx.navigation.fragment.NavHostFragment
@@ -336,8 +337,18 @@ class EmulationActivity : AppCompatActivity() {
         if (isEmulationReady) {
             // If emulation is ready then unblock rotation, unless the startup save is still loading
             if (autoLoadJob == null) {
-                isRotationBlocked = false
-                applyOrientationSettings()
+                if (emulationViewModel.loadingOverlayVisible.value && !autoResumeCancelled) {
+                    // This activity was recreated in the middle of the startup auto-load:
+                    // let that load finish before hiding the loading screen and unlocking.
+                    launchStartupLoadJob {
+                        waitForSaveStateLoad()
+                        delay(500)
+                        emulationViewModel.setLoadingOverlayVisible(false)
+                    }
+                } else {
+                    isRotationBlocked = false
+                    applyOrientationSettings()
+                }
             }
             emulationViewModel.setEmulationStarted(true)
         } else {
@@ -532,9 +543,14 @@ class EmulationActivity : AppCompatActivity() {
 
         // 显示游戏加载完成提示
         // 检查是否有存档需要加载
+        launchStartupLoadJob { runStartupAutoLoad() }
+    }
+
+    // Runs a startup-load step with rotation locked; unlocks when it ends.
+    private fun launchStartupLoadJob(block: suspend () -> Unit) {
         autoLoadJob = lifecycleScope.launch {
             try {
-                runStartupAutoLoad()
+                block()
             } finally {
                 // Only the current boot's job may unlock rotation (a relaunch cancels the old one).
                 if (autoLoadJob === coroutineContext[Job]) {
@@ -554,12 +570,19 @@ class EmulationActivity : AppCompatActivity() {
         }
     }
 
-    // Waits until the core has finished a requested save-state load (bounded, so a stuck or
-    // paused load can't keep rotation locked forever).
+    private val isGameOnScreen: Boolean
+        get() = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
+    // Waits until the core has finished a requested save-state load. Bounded so a stuck load
+    // can't keep rotation locked forever; time in the background doesn't count, because the
+    // paused emulation thread doesn't run the load until the game is back on screen.
     private suspend fun waitForSaveStateLoad() {
-        val deadline = SystemClock.uptimeMillis() + AUTO_LOAD_WAIT_TIMEOUT_MS
-        while (NativeLibrary.isLoadStateInFlight() && SystemClock.uptimeMillis() < deadline) {
+        var waitedMs = 0L
+        while (NativeLibrary.isLoadStateInFlight() && waitedMs < AUTO_LOAD_WAIT_TIMEOUT_MS) {
             delay(100)
+            if (isGameOnScreen) {
+                waitedMs += 100
+            }
         }
     }
 
@@ -592,6 +615,11 @@ class EmulationActivity : AppCompatActivity() {
             showLoadingToast(getString(R.string.loading_save_state))
 
             delay(500)
+            // Don't start the load while the game is in the background (it would stay queued
+            // on the paused emulation thread and run later, outside this rotation lock).
+            while (!isGameOnScreen && !shouldAbortAutoLoad()) {
+                delay(100)
+            }
             if (shouldAbortAutoLoad()) {
                 return
             }

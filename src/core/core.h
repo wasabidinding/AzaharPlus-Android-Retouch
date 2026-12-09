@@ -169,6 +169,10 @@ public:
     /// Call only from the emulation (core loop) thread.
     bool IsSaveStatePending();
 
+    /// Fork: true while a Load signal is queued or a requested load has not run yet.
+    /// Call only from the emulation (core loop) thread.
+    bool IsLoadStatePending();
+
     /// Request reset of the system
     void RequestReset(const std::string& chainload = "", std::optional<u8> mem_mode = {}) {
         m_chainloadpath = chainload;
