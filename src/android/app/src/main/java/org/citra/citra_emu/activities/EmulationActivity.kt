@@ -207,7 +207,9 @@ class EmulationActivity : AppCompatActivity() {
         isEmulationRunning = true
         instance = this
 
-        applyOrientationSettings() // Check for orientation settings at startup
+        // Don't apply the orientation setting here: rotation stays locked (set above) until
+        // onEmulationStarted(). Rotating while shaders load swaps the surface under the renderer
+        // and leaves a black screen with the loading overlay stuck and no auto-load.
 
         // TODO: all 3dsx homebrew will have titleId = 0, so make this use something different
         if (game != null && game.titleId != 0L) NativeLibrary.playTimeManagerStart(game.titleId)
